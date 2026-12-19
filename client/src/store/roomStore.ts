@@ -22,6 +22,7 @@ export const useRoomStore = create<RoomStore>((set, get, api) => ({
 
   clearRoomState: () => {
     const state = get();
+    sessionStorage.removeItem('reconnectToken');
     if (state.localFileUrl) URL.revokeObjectURL(state.localFileUrl);
     if (state.subtitleBlobUrl) {
       URL.revokeObjectURL(state.subtitleBlobUrl);

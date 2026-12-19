@@ -18,6 +18,7 @@ interface WebRTCState {
 
   joinVoice: () => Promise<void>;
   leaveVoice: () => void;
+  disposeRoom: () => void;
   toggleMute: () => void;
   initiateCall: (targetId: string) => Promise<void>;
   createPeerConnection: (targetId: string) => RTCPeerConnection;
@@ -41,6 +42,7 @@ let analyser: AnalyserNode | null = null;
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
 
 let chunkBuffer: string[] = [];
+let roomGeneration = 0;
 
 const setupDataChannel = (dc: RTCDataChannel, targetId: string) => {
   dc.onopen = () => {
@@ -130,6 +132,7 @@ export const useWebRTC = create<WebRTCState>((set, get) => ({
   },
 
   joinVoice: async () => {
+    const generation = roomGeneration;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -141,6 +144,10 @@ export const useWebRTC = create<WebRTCState>((set, get) => ({
         video: false
       });
 
+      if (generation !== roomGeneration || !useRoomStore.getState().roomId) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       set({ localStream: stream, permissionDenied: false, isInVoice: true, isMuted: false });
       socket.emit(EVENTS.VOICE_JOIN);
 
@@ -229,6 +236,31 @@ export const useWebRTC = create<WebRTCState>((set, get) => ({
     socket.emit(EVENTS.VOICE_LEAVE);
   },
 
+  disposeRoom: () => {
+    roomGeneration++;
+    const state = get();
+    state.localStream?.getTracks().forEach(track => track.stop());
+    if (pollingInterval) clearInterval(pollingInterval);
+    pollingInterval = null;
+    if (audioContext && audioContext.state !== 'closed') void audioContext.close().catch(() => {});
+    audioContext = null;
+    analyser = null;
+    for (const dc of state.dataChannels.values()) {
+      dc.onmessage = null;
+      dc.onopen = null;
+      dc.close();
+    }
+    for (const pc of state.peerConnections.values()) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.close();
+    }
+    chunkBuffer = [];
+    set({ localStream: null, isInVoice: false, isMuted: false, permissionDenied: false,
+      peerConnections: new Map(), dataChannels: new Map(), remoteStreams: new Map(),
+      voiceParticipants: [], cachedSubtitlePayload: null });
+  },
+
   toggleMute: () => {
     const { isMuted, localStream } = get();
     const newMuted = !isMuted;
@@ -313,6 +345,7 @@ export const setupWebRTCSocketListeners = () => {
 
   // Room Join logic - automatically establish WebRTC for everyone
   socket.on(EVENTS.ROOM_STATE, (roomState) => {
+    if (!useRoomStore.getState().roomId || roomState.id !== useRoomStore.getState().roomId) return;
     const { initiateCall, peerConnections } = useWebRTC.getState();
     roomState.participants.forEach((p: any) => {
        if (p.id !== socket.id && socket.id && socket.id < p.id) {
@@ -324,7 +357,7 @@ export const setupWebRTCSocketListeners = () => {
   });
 
   socket.on(EVENTS.PARTICIPANT_UPDATE, (participant) => {
-    if (participant.status === 'removed') return;
+    if (!useRoomStore.getState().roomId || participant.status === 'removed') return;
     
     if (socket.id && socket.id < participant.id) {
        const { peerConnections, initiateCall } = useWebRTC.getState();
@@ -337,6 +370,7 @@ export const setupWebRTCSocketListeners = () => {
   socket.on(EVENTS.WEBRTC_OFFER, async ({ offer, fromId }: { offer: RTCSessionDescriptionInit, fromId: string }) => {
     const { createPeerConnection, peerConnections } = useWebRTC.getState();
     
+    if (!useRoomStore.getState().roomId) return;
     if (!offer || typeof offer.sdp !== 'string' || offer.type !== 'offer') {
       console.warn('Rejected invalid WebRTC offer from', fromId);
       return;
