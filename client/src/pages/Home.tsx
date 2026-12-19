@@ -7,6 +7,7 @@ import { m, LazyMotion, domAnimation } from 'framer-motion';
 import { CinemaHero } from '../components/layout/CinemaHero';
 import './cinema.css';
 import { CinemaWalkthrough } from '../components/layout/CinemaWalkthrough';
+import { CoffeeSupportButton } from '../components/layout/CoffeeSupportButton';
 
 // ─── Tech Ticker ─────────────────────────────────────────────────────────────
 const TechTicker = () => {
@@ -144,12 +145,15 @@ export default function Home() {
                 </div>
                 <div className="cinema-support-copy">
                   <h2 id="cinema-support-title">Enjoying SyncWatch?</h2>
-                  <p>Free to use. Open source. Built for watching together.<br className="hidden sm:block" /> A star on GitHub helps more people find us.</p>
-                  <a href="https://github.com/sampratigaurav/syncwatch" target="_blank" rel="noopener noreferrer" className="cinema-support-link">
-                    <Github size={19} aria-hidden="true" />
-                    <span>Star on GitHub</span>
-                    <ArrowUpRight size={18} aria-hidden="true" />
-                  </a>
+                  <p>Free to use. Open source. Built for watching together.<br className="hidden sm:block" /> A star helps people find us. A coffee helps keep SyncWatch running.</p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <CoffeeSupportButton variant="ticket" />
+                    <a href="https://github.com/sampratigaurav/syncwatch" target="_blank" rel="noopener noreferrer" className="cinema-support-link">
+                      <Github size={19} aria-hidden="true" />
+                      <span>Star on GitHub</span>
+                      <ArrowUpRight size={18} aria-hidden="true" />
+                    </a>
+                  </div>
                 </div>
                 <div className="cinema-support-stub" aria-hidden="true">
                   <span>THANKS FOR<br />BEING HERE</span>

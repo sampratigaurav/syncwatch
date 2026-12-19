@@ -7,6 +7,7 @@ import { useRoomStore } from '../../store/roomStore';
 import { useThemeStore } from '../../store/themeStore';
 import { useShallow } from 'zustand/react/shallow';
 import ProfileModal from './ProfileModal';
+import { CoffeeSupportButton } from './CoffeeSupportButton';
 import './header.css';
 
 // ─── Cinematic theme toggle ───────────────────────────────────────────────────
@@ -193,6 +194,8 @@ export const Header = () => {
               </span>
             </a>
 
+            <CoffeeSupportButton />
+
             {isAuthLoading ? (
               <div className="cinema-nav-loading motion-safe:animate-pulse rounded-full" style={{ background: 'var(--sw-surface)' }} aria-busy="true" aria-label="Loading authentication status" />
             ) : firebaseUid ? (
@@ -303,6 +306,7 @@ export const Header = () => {
             <a className="cinema-nav-link cinema-nav-mobile-star" href="https://github.com/sampratigaurav/syncwatch" target="_blank" rel="noreferrer">
               <Github size={15} aria-hidden="true" /> Star on GitHub
             </a>
+            <CoffeeSupportButton variant="menu" onClick={() => setIsNavOpen(false)} />
           </nav>
 
         </div>
