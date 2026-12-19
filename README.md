@@ -7,8 +7,8 @@
 <h1>SyncWatch</h1>
 
 <p>
-  <strong>Watch together. In perfect sync.</strong><br />
-  A premium, zero-upload streaming and watch-party experience.
+  <strong>Watch together. Stay in sync.</strong><br />
+  A synchronized, local-video watch-party experience.
 </p>
 
 <p>
@@ -26,7 +26,7 @@
 
 ## 🎬 Distance shouldn't ruin movie night.
 
-Say hello to **SyncWatch**, a masterfully engineered platform designed to let you watch local files and torrents with your friends in absolute, frame-perfect sync. 
+Say hello to **SyncWatch**, a masterfully engineered platform designed to let you watch local video files with your friends using synchronized playback.
 
 Forget waiting hours to upload massive 4K video files, and stop counting down *"3... 2... 1... play"* over Discord. With SyncWatch, you just pick a local file or drop a Magnet link, and the platform handles the rest.
 
@@ -48,8 +48,8 @@ We act as an impossibly fast, sub-second shared remote control. When you pause t
 
 We obsessed over every micro-interaction and technical bottleneck to deliver a true SaaS-grade experience. 
 
-- 🏎️ **Zero-Upload Local Sync:** Watch any file — even massive 4K HDR rips — instantly. Your media never leaves your computer, ensuring total privacy and zero bandwidth costs.
-- 🧲 **Native Torrent Engine:** Don't have the file downloaded? Paste a Magnet link and SyncWatch will instantly establish a WebTorrent swarm, syncing playback for everyone straight from the blockchain.
+- 🏎️ **Zero-Upload Local Sync:** Each viewer chooses a local browser-compatible file. Video bytes stay on the device; filename, size, matching digest, room events and chat are sent. Voice and subtitle sharing are separate.
+- **Local file matching:** Identical files match automatically. Different encodes require explicit confirmation of the same edit and timeline. Torrent sharing is disabled.
 - ⏱️ **Sub-Second PID Drift Correction:** Our custom mathematical engine calculates network RTT (Round Trip Time) and uses a PID controller to imperceptibly adjust playback rates (0.9x to 1.1x), keeping all viewers within 50ms of the host.
 - 📝 **Synchronized Subtitles:** Drag and drop `.srt` or `.vtt` files. Subtitles are parsed, rendered flawlessly, and fully synced across all peers in the room.
 - 📺 **Binge-Watch Mode:** Select a folder on your computer. When an episode ends, SyncWatch automatically loads the next file in the folder for everyone in the room.
@@ -99,7 +99,7 @@ Boom. You're live. Head over to `http://localhost:5174` and start a room.
 
 ## 🤓 For the Hardcore Engineers
 
-Are you wondering how we calculate Perceptual Sync? Want to see how the PID controller adjusts `playbackRate` dynamically without audio distortion? Intrigued by how we securely bridge WebRTC DataChannels for the torrent swarms?
+Are you wondering how we calculate Perceptual Sync? Want to see how the PID controller adjusts `playbackRate` dynamically without audio distortion? Curious about local matching and optional subtitle sharing?
 
 We moved all the juicy technical details into a dedicated architecture doc so we wouldn't scare away the normal folks.
 

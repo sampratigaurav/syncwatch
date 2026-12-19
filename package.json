@@ -1,6 +1,6 @@
 {
   "name": "syncwatch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Real-time Synchronized Watch Party",
   "private": true,
   "workspaces": [
@@ -15,7 +15,10 @@
     "build:server": "npm run build -w server",
     "build:client": "npm run build -w client",
     "build": "npm run build:server && npm run build:client",
-    "start:server": "npm start -w server"
+    "start:server": "npm start -w server",
+    "version:check": "node scripts/version.mjs check",
+    "version:prepare": "node scripts/version.mjs prepare",
+    "test": "npm test -w client && npm test -w server"
   },
   "devDependencies": {
     "concurrently": "^9.2.3"

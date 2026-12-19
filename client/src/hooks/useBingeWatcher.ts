@@ -15,7 +15,7 @@ export const useBingeWatcher = () => {
 
   // For the Host: Handle when the video ends natively
   const handleEnded = () => {
-    const { role, directoryHandles, fileName } = useRoomStore.getState();
+    const { roomId, localFileUrl, role, directoryHandles, fileName } = useRoomStore.getState();
     if (role !== 'host') return;
     if (!directoryHandles || directoryHandles.length === 0) return;
     if (!fileName) return;
@@ -39,6 +39,7 @@ export const useBingeWatcher = () => {
         setIsCountingDown(false);
         try {
           const nextFile = await nextHandle.getFile();
+          if (useRoomStore.getState().roomId !== roomId || useRoomStore.getState().localFileUrl !== localFileUrl) return;
           // Emit the event to the room
           socket.emit(EVENTS.LOAD_NEXT_EPISODE, { filename: nextHandle.name });
           verifyFile(nextFile);
@@ -58,7 +59,7 @@ export const useBingeWatcher = () => {
   // For Viewers: Handle receiving LOAD_NEXT_EPISODE
   useEffect(() => {
     const handleLoadNextEpisode = async (payload: { filename: string }) => {
-      const { role, directoryHandles, setVerifyStatus, setMismatchError, setLocalFileUrl } = useRoomStore.getState();
+      const { roomId, localFileUrl, role, directoryHandles, setVerifyStatus, setMismatchError, setLocalFileUrl } = useRoomStore.getState();
       if (role === 'host') return; // host initiates, shouldn't receive this
 
       if (!directoryHandles || directoryHandles.length === 0) {
@@ -73,6 +74,7 @@ export const useBingeWatcher = () => {
       if (match) {
         try {
            const nextFile = await match.getFile();
+           if (useRoomStore.getState().roomId !== roomId || useRoomStore.getState().localFileUrl !== localFileUrl) return;
            verifyFile(nextFile);
         } catch (err) {
            console.error("Failed to load file from viewer directory", err);

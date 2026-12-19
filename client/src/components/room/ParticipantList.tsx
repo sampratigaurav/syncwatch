@@ -2,18 +2,16 @@ import { useMemo } from 'react';
 import { useRoomStore } from '../../store/roomStore';
 import { useShallow } from 'zustand/react/shallow';
 import { socket } from '../../hooks/useSocket';
-import { Wifi, WifiOff, Gamepad2, Crown, MicOff, Check, Share2 } from 'lucide-react';
+import { Wifi, WifiOff, Gamepad2, Crown, MicOff, Check } from 'lucide-react';
 import { useWebRTC } from '../../hooks/useWebRTC';
 import { cn, getGradient } from '../../lib/utils';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 
 export default function ParticipantList({ variant = 'default' }: { variant?: 'default' | 'waiting-room' }) {
-  const { participants, controlPolicy, controllerIds, isTorrent, torrentHealth } = useRoomStore(useShallow(state => ({
+  const { participants, controlPolicy, controllerIds } = useRoomStore(useShallow(state => ({
     participants: state.participants,
     controlPolicy: state.controlPolicy,
     controllerIds: state.controllerIds,
-    isTorrent: state.isTorrent,
-    torrentHealth: state.torrentHealth
   })));
   // ⚡ Bolt: Use specific selector to prevent re-rendering when other WebRTC state (e.g. localStream) changes
   const voiceParticipants = useWebRTC(state => state.voiceParticipants);
@@ -35,19 +33,6 @@ export default function ParticipantList({ variant = 'default' }: { variant?: 'de
       <div className={isWaitingRoom ? "lobby-crew-heading" : "px-4 py-3 flex justify-between items-center"}>
         <h3 className="text-zinc-500 text-xs font-bold uppercase tracking-widest">{isWaitingRoom ? 'Your crew' : 'In this room'}</h3>
         {isWaitingRoom && <span>{readyCount}/{participants.length} ready</span>}
-        {isTorrent && (
-          <div 
-            className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-wider bg-[#141414] px-2 py-1 rounded-md border border-white/5"
-            title={torrentHealth ? `${(torrentHealth.speed / 1024 / 1024).toFixed(2)} MB/s` : 'Connecting to swarm...'}
-          >
-            <Share2 className="w-3.5 h-3.5 text-teal-500" />
-            <span className="text-zinc-300">{torrentHealth?.peers || 0} peers</span>
-            <div className={cn(
-              "w-2 h-2 rounded-full shadow-[0_0_8px_rgba(0,0,0,0.5)]", 
-              (torrentHealth?.peers || 0) > 2 ? "bg-green-500" : (torrentHealth?.peers || 0) > 0 ? "bg-amber-500" : "bg-red-500"
-            )} />
-          </div>
-        )}
       </div>
       <div className={cn("px-2", isWaitingRoom ? "lobby-crew-list" : "space-y-0.5")}>
         {emptyState}

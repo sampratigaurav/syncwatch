@@ -119,7 +119,7 @@ export const useVideoSync = (videoRef: React.RefObject<HTMLVideoElement | null>)
 
     const handleRoomState = (roomState: any) => {
       const video = videoRef.current;
-      if (!video || !roomState.playback) return;
+      if (!video || !roomState.playback || roomState.magnetURI || roomState.id !== useRoomStore.getState().roomId) return;
       
       isApplyingRemoteEvent.current = true;
       

@@ -1,3 +1,7 @@
+import { useEffect, useRef } from 'react'
+import { useRoomStore } from './store/roomStore'
+import { socket } from './hooks/useSocket'
+import { useWebRTC } from './hooks/useWebRTC'
 import { Routes, Route, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import Home from './pages/Home'
@@ -13,6 +17,21 @@ import { FriendsSidebar } from './components/room/FriendsSidebar'
 
 function App() {
   const location = useLocation()
+  const previousPath = useRef(location.pathname)
+
+  useEffect(() => {
+    const priorRoom = previousPath.current.match(/^\/room\/([^/]+)\/(waiting|watch)$/)?.[1]
+    const nextRoom = location.pathname.match(/^\/room\/([^/]+)\/(waiting|watch)$/)?.[1]
+    previousPath.current = location.pathname
+    if (priorRoom && priorRoom !== nextRoom) {
+      useWebRTC.getState().disposeRoom()
+      const state = useRoomStore.getState()
+      if (!state.roomId || state.roomId === decodeURIComponent(priorRoom)) {
+        state.clearRoomState()
+        socket.disconnect()
+      }
+    }
+  }, [location.pathname])
 
   return (
     <div className="min-h-screen font-sans selection:bg-teal-500/30 transition-colors duration-300">

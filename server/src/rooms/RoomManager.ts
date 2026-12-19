@@ -1,6 +1,7 @@
 import { createClient } from 'redis';
 import { RoomState, Participant } from '../../../shared/types';
 import { logger } from '../utils/logger';
+import { sanitizeLocalRoom } from './localOnly';
 import { db } from '../firebase';
 
 // Serialized form stored in Redis — participants as array instead of Map
@@ -18,6 +19,7 @@ const ROOM_KEY = (id: string) => `room:${id}`;
 const TTL = 86400; // 24 hours
 
 function serialize(room: RoomState): string {
+  sanitizeLocalRoom(room);
   const serializable: SerializedRoomState = {
     ...room,
     participants: Array.from(room.participants.values())
@@ -27,10 +29,10 @@ function serialize(room: RoomState): string {
 
 function deserialize(json: string): RoomState {
   const data: SerializedRoomState = JSON.parse(json);
-  return {
+  return sanitizeLocalRoom({
     ...data,
     participants: new Map(data.participants.map((p) => [p.id, p]))
-  };
+  });
 }
 
 // No-op: Redis TTL handles room expiry automatically

@@ -1,0 +1,52 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_smoke_passed:
+        description: 'The documented two-device smoke and PWA upgrade checks passed on this commit'
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && inputs.device_smoke_passed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+          cache: npm
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm test
+      - run: npm run build
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Publish version with automatically generated release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(node scripts/version.mjs check)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+            echo "Tag $tag already exists. Review it before releasing."
+            exit 1
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "SyncWatch $tag" --generate-notes
