@@ -11,9 +11,9 @@ export interface PlaybackSlice {
   mismatchError: string | null;
   latencyMs: number;
   localFileUrl: string | null;
-  magnetURI: string | null;
-  isTorrent: boolean;
-  torrentHealth: { peers: number; speed: number; progress: number } | null;
+  localFileSize: number | null;
+  hostFile: { hash: string; size: number } | null;
+  manualMatch: string | null;
   isDetached: boolean;
   isJumpingToLive: boolean;
   controlPolicy: 'host_only' | 'everyone' | 'selected';
@@ -31,9 +31,6 @@ export interface PlaybackSlice {
   setLocalFileUrl: (url: string | null) => void;
   setSubtitleBlobUrl: (url: string | null) => void;
   setSubtitleEnabled: (enabled: boolean) => void;
-  setMagnetURI: (uri: string | null) => void;
-  setIsTorrent: (is: boolean) => void;
-  setTorrentHealth: (health: { peers: number; speed: number; progress: number } | null) => void;
   setIsDetached: (detached: boolean) => void;
   setIsJumpingToLive: (jumping: boolean) => void;
   setControlPolicy: (policy: 'host_only' | 'everyone' | 'selected', ids: string[]) => void;
@@ -50,9 +47,9 @@ export const createPlaybackSlice: StateCreator<RoomStore, [], [], PlaybackSlice>
   mismatchError: null,
   latencyMs: 0,
   localFileUrl: null,
-  magnetURI: null,
-  isTorrent: false,
-  torrentHealth: null,
+  localFileSize: null,
+  hostFile: null,
+  manualMatch: null,
   isDetached: false,
   isJumpingToLive: false,
   controlPolicy: 'host_only',
@@ -67,10 +64,11 @@ export const createPlaybackSlice: StateCreator<RoomStore, [], [], PlaybackSlice>
   setVerifyStatus: (s) => set({ fileVerifyStatus: s }),
   setMismatchError: (err) => set({ mismatchError: err }),
   setLatency: (ms) => set({ latencyMs: ms }),
-  setLocalFileUrl: (url) => set({ localFileUrl: url }),
-  setMagnetURI: (uri) => set({ magnetURI: uri }),
-  setIsTorrent: (is) => set({ isTorrent: is }),
-  setTorrentHealth: (health) => set({ torrentHealth: health }),
+  setLocalFileUrl: (url) => {
+    const old = get().localFileUrl;
+    if (old && old !== url) URL.revokeObjectURL(old);
+    set({ localFileUrl: url, fileHash: null, localFileSize: null, manualMatch: null });
+  },
   setIsDetached: (detached) => set({ isDetached: detached }),
   setIsJumpingToLive: (jumping) => set({ isJumpingToLive: jumping }),
   setSubtitleBlobUrl: (url) => set({ subtitleBlobUrl: url }),

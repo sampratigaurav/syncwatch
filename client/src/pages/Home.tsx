@@ -50,11 +50,11 @@ const FAQ_ITEMS = [
   },
   {
     question: "Do you upload my video files?",
-    answer: "No, everything happens locally. The WebRTC connection only synchronizes timestamps and play/pause commands between you and your friends."
+    answer: "Local video bytes stay on your device. The room server receives file name, size, a matching digest, playback events and chat. Optional voice and subtitle sharing use separate connections."
   },
   {
     question: "Do my friends need to have the exact same file?",
-    answer: "Nope! Because SyncWatch uses advanced acoustic fingerprinting instead of strict file hashing, one of you can be watching a 4K rip while the other watches a 1080p version. As long as the audio tracks match, we'll keep you in perfect sync."
+    answer: "Each person needs a local copy. Identical files match automatically. For different encodes, confirm that the edit and timeline are the same before joining; they are not automatically verified."
   },
   {
     question: "What if we just want to watch YouTube?",

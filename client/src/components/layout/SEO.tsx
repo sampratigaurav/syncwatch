@@ -9,7 +9,7 @@ interface SEOProps {
 
 export const SEO = ({ 
   title = 'SyncWatch | Privacy-First Watch Party', 
-  description = 'A privacy-first, synchronized video watch party experience. No accounts, zero cloud uploads. Chat, voice, and watch locally stored videos together with perfect sync.',
+  description = 'A privacy-first, synchronized video watch party experience. No accounts required. Chat, voice, and synchronized local video playback without uploading video bytes.',
   url = 'https://syncwatch.samprati.dev/',
   image = 'https://syncwatch.samprati.dev/og-image.png'
 }: SEOProps) => {

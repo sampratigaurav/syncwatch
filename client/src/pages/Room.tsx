@@ -33,7 +33,7 @@ export default function Room() {
     subtitleEnabled, setSubtitleEnabled,
     errorToast, setErrorToast,
     fileVerifyStatus,
-    isTorrent, magnetURI, isDetached
+    isDetached
   } = useRoomStore(useShallow(state => ({
     roomId: state.roomId,
     nickname: state.nickname,
@@ -50,8 +50,6 @@ export default function Room() {
     errorToast: state.errorToast,
     setErrorToast: state.setErrorToast,
     fileVerifyStatus: state.fileVerifyStatus,
-    isTorrent: state.isTorrent,
-    magnetURI: state.magnetURI,
     isDetached: state.isDetached,
   })));
   const navigate = useNavigate();
@@ -154,6 +152,7 @@ export default function Room() {
 
   const handleGoHome = () => {
     clearRoomState();
+    socket.disconnect();
     navigate('/');
   };
 
@@ -219,13 +218,11 @@ export default function Room() {
         )}
 
         <div className="w-full flex-none tablet:flex-grow tablet:flex tablet:items-center tablet:justify-center relative bg-black pt-[env(safe-area-inset-top)] tablet:pt-0 landscape:h-[100dvh] tablet:landscape:h-auto z-10">
-          {(localFileUrl || (isTorrent && magnetURI)) ? (
+          {(localFileUrl && fileVerifyStatus === 'verified') ? (
             <div className="w-full h-auto tablet:h-full relative flex flex-col">
               <VideoPlayer
                 ref={videoRef}
                 src={localFileUrl || ''}
-                isTorrent={isTorrent}
-                magnetURI={magnetURI}
                 onPlay={handlePlay}
                 onPause={handlePause}
                 onSeeked={handleSeeked}
@@ -291,14 +288,6 @@ export default function Room() {
                 </div>
               )}
 
-              {/* Verification Loading Overlay */}
-              {fileVerifyStatus === 'computing' && !isCountingDown && (
-                <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
-                  <Loader2 className="w-12 h-12 text-teal-500 animate-spin mb-4" />
-                  <span className="text-white text-lg font-medium tracking-wide">Loading next episode...</span>
-                </div>
-              )}
-
               {/* Jump to Live Overlay */}
               {isDetached && (
                 <div className="absolute top-6 left-1/2 -translate-x-1/2 z-50">
@@ -348,7 +337,7 @@ export default function Room() {
             </div>
           ) : (
             <div className="text-zinc-500 flex flex-col items-center">
-              <p className="mb-4">No video selected.</p>
+              <p className="mb-4">{fileVerifyStatus === 'computing' ? 'Checking your local video…' : 'No video selected.'}</p>
               <button onClick={() => navigate(`/room/${roomId}/waiting`)} className="text-teal-500 hover:text-teal-400 underline">
                 Go back to Waiting Room
               </button>

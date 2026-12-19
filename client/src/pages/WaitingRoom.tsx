@@ -1,22 +1,20 @@
 import './cinema.css';
 import './lobby.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { SEO } from '../components/layout/SEO';
 import { useRoomStore } from '../store/roomStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useSocket } from '../hooks/useSocket';
+import { socket, useSocket } from '../hooks/useSocket';
 import { useFileVerify } from '../hooks/useFileVerify';
 import { useNavigate, useParams } from 'react-router-dom';
 import ParticipantList from '../components/room/ParticipantList';
 import ControlPolicySelector from '../components/room/ControlPolicySelector';
-import { Copy, Check, AlertTriangle, Loader2, WifiOff, Lock, Link2, FileVideo, FolderOpen, ArrowLeft, Play, Ticket, Link as LinkIcon } from 'lucide-react';
+import { Copy, Check, AlertTriangle, Loader2, WifiOff, Lock, Link2, FileVideo, FolderOpen, ArrowLeft, Play, Ticket } from 'lucide-react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { socket } from '../hooks/useSocket';
-import { EVENTS } from '../../../shared/socketEvents';
 import { useSoundEffects } from '../hooks/useSoundEffects';
 
 export default function WaitingRoom() {
-  const { roomId, participants, role, roomHasPassword, fileVerifyStatus, connectionStatus, reconnectAttempt, clearRoomState, errorToast, setErrorToast, magnetURI, setMagnetURI, setIsTorrent } = useRoomStore(useShallow(state => ({
+  const { roomId, participants, role, roomHasPassword, fileVerifyStatus, connectionStatus, reconnectAttempt, clearRoomState, errorToast, setErrorToast, localFileUrl } = useRoomStore(useShallow(state => ({
     roomId: state.roomId,
     participants: state.participants,
     role: state.role,
@@ -27,9 +25,7 @@ export default function WaitingRoom() {
     clearRoomState: state.clearRoomState,
     errorToast: state.errorToast,
     setErrorToast: state.setErrorToast,
-    magnetURI: state.magnetURI,
-    setMagnetURI: state.setMagnetURI,
-    setIsTorrent: state.setIsTorrent
+    localFileUrl: state.localFileUrl,
   })));
   const { roomId: urlId } = useParams();
   const navigate = useNavigate();
@@ -41,9 +37,8 @@ export default function WaitingRoom() {
 
   const [copiedType, setCopiedType] = useState<'link' | 'code' | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'local' | 'magnet'>('local');
-  const [magnetInput, setMagnetInput] = useState('');
-  const [isSeeding, setIsSeeding] = useState(false);
+  const selection = useRef(0);
+  useEffect(() => () => { selection.current++; }, []);
 
   // Show server-driven error messages as an in-app banner
   useEffect(() => {
@@ -91,53 +86,20 @@ export default function WaitingRoom() {
   const onFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (role === 'host') {
-        setIsSeeding(true);
-        import('../lib/torrentManager').then(({ torrentManager }) => {
-          // Verify host instantly so they can enter the room if they want
-          const url = URL.createObjectURL(file);
-          useRoomStore.getState().setLocalFileUrl(url);
-          useRoomStore.getState().setFileDetails('0'.repeat(64), file.name);
-          useRoomStore.getState().setVerifyStatus('verified');
-          socket.emit(EVENTS.FILE_VERIFIED, { hash: '0'.repeat(64), size: 0, name: file.name });
-          
-          setIsSeeding(false);
-
-          // Run fingerprint generation in the background so viewers can verify local files
-          verifyFile(file, true);
-
-          // Let the torrent generation happen completely in the background
-          torrentManager.seed(file, (uri) => {
-            useRoomStore.getState().setMagnetURI(uri);
-            useRoomStore.getState().setIsTorrent(true);
-            socket.emit(EVENTS.SET_MAGNET_LINK, { magnetURI: uri });
-            torrentManager.onProgress((progress, speed, peers) => {
-               useRoomStore.getState().setTorrentHealth({ progress, speed, peers });
-            });
-          }).catch(err => {
-            console.error('Failed to seed', err);
-          });
-        });
-      } else {
-        verifyFile(file);
-      }
+      selection.current++;
+      useRoomStore.getState().setDirectoryHandles([]);
+      void verifyFile(file);
     }
-  };
-
-  const handleMagnetSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!magnetInput.trim()) return;
-    setMagnetURI(magnetInput);
-    setIsTorrent(true);
-    socket.emit(EVENTS.SET_MAGNET_LINK, { magnetURI: magnetInput });
+    e.target.value = '';
   };
 
   const readyCount = participants.filter(participant => participant.status === 'ready').length;
   const allVerified = participants.length > 0 && readyCount === participants.length;
-  const canStart = role === 'host' ? allVerified : fileVerifyStatus === 'verified';
+  const canStart = Boolean(localFileUrl && fileVerifyStatus === 'verified' && (role !== 'host' || allVerified));
 
   const handleGoHome = () => {
     clearRoomState();
+    socket.disconnect();
     navigate('/');
   };
 
@@ -224,14 +186,14 @@ export default function WaitingRoom() {
                   <Loader2 className="w-8 h-8 text-teal-500 animate-spin" />
                 </div>
                 <span className="text-xl font-medium text-white mb-2">Verifying File...</span>
-                <span className="text-sm text-zinc-400">Comparing your video’s audio with the room</span>
+                <span className="text-sm text-zinc-400">Checking your local video. No video is sent.</span>
               </div>
             ) : fileVerifyStatus === 'mismatch' ? (
               <div className="lobby-file-state lobby-file-error">
                 <div className="w-16 h-16 bg-red-900/30 rounded-full flex items-center justify-center mb-4 border border-red-500/20">
                   <AlertTriangle className="w-8 h-8 text-red-500" />
                 </div>
-                <span className="text-xl font-medium text-white mb-2">File Mismatch</span>
+                <span className="text-xl font-medium text-white mb-2">File not verified</span>
                 <span className="text-sm text-red-400 mb-6 tablet:mb-8">{mismatchError}</span>
                 
                 {/* File Comparison Columns */}
@@ -258,9 +220,9 @@ export default function WaitingRoom() {
                       Select a different file
                     </button>
                   </div>
-                  <button onClick={forceAccept} className="w-full tablet:w-auto bg-transparent border border-red-900/50 hover:bg-red-950/50 text-red-400 font-semibold tablet:font-medium rounded-xl tablet:rounded-lg px-8 py-3.5 tablet:py-2 transition-all active:scale-95 text-[13px] tablet:text-sm">
-                    Force Join (I know this is the right file)
-                  </button>
+                  {role === 'viewer' && localFileUrl && <button disabled={!useRoomStore.getState().hostFile || !useRoomStore.getState().fileHash} onClick={forceAccept} className="w-full tablet:w-auto bg-transparent border border-red-900/50 hover:bg-red-950/50 text-red-400 font-semibold tablet:font-medium rounded-xl tablet:rounded-lg px-8 py-3.5 tablet:py-2 transition-all active:scale-95 text-[13px] tablet:text-sm">
+                    Confirm same edit and timeline
+                  </button>}
                 </div>
               </div>
             ) : fileVerifyStatus === 'verified' ? (
@@ -271,7 +233,7 @@ export default function WaitingRoom() {
                 <span className="lobby-verified-title">Video ready <span aria-hidden="true">✓</span></span>
                 {fileName && <p className="lobby-filename">{fileName}</p>}
                  <span className="text-sm text-zinc-400 mb-6">
-                   {magnetURI ? 'Connected to peer swarm via WebTorrent.' : 'Your file matches the room.'}
+                   Your video is ready on this device.
                  </span>
                 
                 {role === 'host' && (
@@ -280,6 +242,7 @@ export default function WaitingRoom() {
                   </div>
                 )}
 
+                <label className="lobby-folder">Choose a different video<input type="file" accept="video/*" onChange={onFileSelect} /></label>
                 <div className="lobby-start">
                   {role === 'host' && !canStart && <p>Waiting for everyone to get their video ready.</p>}
                   <button onClick={() => { initAudio(); navigate(`/room/${roomId}/watch`); }}
@@ -291,42 +254,24 @@ export default function WaitingRoom() {
               </div>
             ) : (
               <div className="flex flex-col gap-4">
-                {role === 'host' && (
-                  <div className="lobby-source-tabs" role="group" aria-label="Video source">
-                    <button
-                      aria-pressed={activeTab === 'local'}
-                      onClick={() => setActiveTab('local')}
-                      className={`flex-1 py-2 text-sm font-medium rounded-lg transition-all ${activeTab === 'local' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'}`}
-                    >
-                      Local File
-                    </button>
-                    <button
-                      aria-pressed={activeTab === 'magnet'}
-                      onClick={() => setActiveTab('magnet')}
-                      className={`flex-1 py-2 text-sm font-medium rounded-lg transition-all ${activeTab === 'magnet' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'}`}
-                    >
-                      Magnet Link
-                    </button>
-                  </div>
-                )}
-
-                {activeTab === 'local' ? (
-                  <>
                     <label className="lobby-dropzone">
-                      <input type="file" accept="video/*" onChange={onFileSelect} disabled={isSeeding} aria-label="Select your video file" />
+                      <input type="file" accept="video/*" onChange={onFileSelect} aria-label="Select your video file" />
                       <div className="lobby-file-art" aria-hidden="true">
                         <span><FileVideo size={28} /><b>4K</b></span>
                         <span><FileVideo size={28} /><b>MP4</b></span>
                       </div>
-                      <strong>{isSeeding ? 'Getting your video ready…' : 'Pick tonight’s feature'}</strong>
+                      <strong>Pick tonight’s feature</strong>
                       <span className="lobby-dropzone-note">Choose a video from your device</span>
-                      <span className="lobby-browse">{isSeeding ? <Loader2 size={16} className="animate-spin" /> : <FolderOpen size={16} />} Browse files</span>
+                      <span className="lobby-browse"><FolderOpen size={16} /> Browse files</span>
                       <span className="lobby-format-note">MP4 & WebM work best · Files stay on your device</span>
                     </label>
 
                 {'showDirectoryPicker' in window && (
                   <button 
                     onClick={async () => {
+                      const request = ++selection.current;
+                      const selectedRoom = useRoomStore.getState().roomId;
+                      const current = () => selection.current === request && useRoomStore.getState().roomId === selectedRoom;
                       try {
                         // @ts-ignore
                         const dirHandle = await window.showDirectoryPicker();
@@ -349,14 +294,15 @@ export default function WaitingRoom() {
                         // Sort alphabetically with natural sort (Episode 1 before Episode 2, not Episode 10)
                         handles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
                         
-                        useRoomStore.getState().setDirectoryHandles(handles);
                         
                         // Auto-load the first episode
                         const firstFile = await handles[0].getFile();
-                        verifyFile(firstFile);
+                        if (!current()) return;
+                        useRoomStore.getState().setDirectoryHandles(handles);
+                        void verifyFile(firstFile);
                         
                       } catch (err: any) {
-                        if (err.name !== 'AbortError') {
+                        if (current() && err.name !== 'AbortError') {
                            console.error('Folder selection failed:', err);
                            setErrorToast("Failed to read folder contents. Please try again.");
                         }
@@ -366,32 +312,6 @@ export default function WaitingRoom() {
                   >
                     <FolderOpen size={22} aria-hidden="true" /><span><strong>Planning a series night?</strong><small>Pick a folder to play episodes in order</small></span>
                   </button>
-                )}
-                </>
-                ) : (
-                  <form onSubmit={handleMagnetSubmit} className="lobby-magnet">
-                    <LinkIcon className="w-10 h-10 text-teal-500 mb-4" />
-                    <h3 className="text-xl font-bold text-white mb-2">Paste Magnet Link</h3>
-                    <p className="text-sm text-zinc-400 mb-6 leading-relaxed">
-                      SyncWatch runs entirely in your browser. <strong className="text-zinc-200">Public torrents will not load</strong> unless they have WebRTC-capable seeders. 
-                      Ensure your torrent is actively seeded by a WebTorrent client (like WebTorrent Desktop).
-                    </p>
-                    <input
-                      type="text"
-                      aria-label="Magnet link"
-                      placeholder="magnet:?xt=urn:btih:..."
-                      value={magnetInput}
-                      onChange={(e) => setMagnetInput(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-white placeholder-zinc-500 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-all mb-4"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!magnetInput.trim()}
-                      className="w-full bg-teal-600 hover:bg-teal-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white font-medium rounded-xl py-3.5 transition-all shadow-lg active:scale-[0.98]"
-                    >
-                      Connect Swarm
-                    </button>
-                  </form>
                 )}
               </div>
             )}

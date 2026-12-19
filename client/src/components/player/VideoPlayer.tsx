@@ -15,8 +15,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 interface VideoPlayerProps {
   src: string;
-  isTorrent?: boolean;
-  magnetURI?: string | null;
   onPlay: () => void;
   onPause: () => void;
   onSeeked: () => void;
@@ -37,7 +35,7 @@ function cn(...inputs: (string | undefined | null | false)[]) {
 }
 
 export const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
-  ({ src, isTorrent, magnetURI, onPlay, onPause, onSeeked, onWaiting, onCanPlay, onPlaying, onTimeUpdate, onEnded, subtitleBlobUrl, subtitleEnabled, onSubtitleToggle, onSubtitleLoaded, onSubtitleCleared }, externalRef) => {
+  ({ src, onPlay, onPause, onSeeked, onWaiting, onCanPlay, onPlaying, onTimeUpdate, onEnded, subtitleBlobUrl, subtitleEnabled, onSubtitleToggle, onSubtitleLoaded, onSubtitleCleared }, externalRef) => {
     const speedMenuId = useId();
     const subtitleMenuId = useId();
     
@@ -107,38 +105,6 @@ export const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
       },
       [externalRef]
     );
-
-    // Torrent rendering
-    useEffect(() => {
-      if (isTorrent && magnetURI && internalVideoRef.current) {
-        if (src) {
-           console.log('Using local file src instead of WebTorrent renderTo');
-           return;
-        }
-
-        // Clear src and load torrent
-        internalVideoRef.current.src = '';
-        internalVideoRef.current.load();
-        
-        import('../../lib/torrentManager').then(({ torrentManager }) => {
-          if (torrentManager.activeTorrent) {
-            console.log('Torrent already active (seeding). Rendering directly.');
-            torrentManager.renderTo(internalVideoRef.current!);
-            onCanPlay();
-          } else {
-            torrentManager.download(magnetURI, () => {
-              console.log('Torrent stream ready');
-              torrentManager.renderTo(internalVideoRef.current!);
-              onCanPlay();
-            }).catch(console.error);
-          }
-
-          torrentManager.onProgress((progress, speed, peers) => {
-             useRoomStore.getState().setTorrentHealth({ progress, speed, peers });
-          });
-        });
-      }
-    }, [isTorrent, magnetURI, onCanPlay]);
 
     // States
     const [isPlaying, setIsPlaying] = useState(false);

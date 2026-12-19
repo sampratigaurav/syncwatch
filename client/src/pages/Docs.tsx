@@ -26,7 +26,7 @@ const SECTIONS = [
 const FAQS = [
   {
     q: "Why does it say File Mismatch?",
-    a: "SyncWatch uses acoustic fingerprinting to ensure everyone is watching the same content. While you don't need the exact same file (e.g. 1080p vs 4K works perfectly), if one of you has an extended 'Director's Cut' or a completely different audio dub, the fingerprints won't match. You can always click 'Force Join' to bypass this error if you are sure they are the same."
+    a: "Identical local files match automatically by digest. If you have another encoding, confirm only if it is the same edit and timeline. Different cuts can drift."
   },
   {
     q: "The video won't auto-play for my friend.",
@@ -150,7 +150,7 @@ export default function Docs() {
                       <div>
                         <h3 className="font-semibold mb-1" style={{ color: 'var(--sw-text-primary)' }}>Select Your File</h3>
                         <p className="text-sm leading-relaxed" style={{ color: 'var(--sw-text-secondary)' }}>
-                          SyncWatch works locally. This means <strong style={{ color: 'var(--sw-text-primary)' }}>everyone must have their own copy of the video</strong> on their device. Thanks to our acoustic fingerprinting, it doesn't have to be the exact same file—a 1080p and a 4K version will sync perfectly as long as the audio matches! The video is never uploaded.
+                          SyncWatch works locally. This means <strong style={{ color: 'var(--sw-text-primary)' }}>everyone must have their own copy of the video</strong> on their device. Identical files match automatically. For a different encoding, manually confirm the same edit and timeline. Local video bytes are not uploaded or seeded.
                         </p>
                       </div>
                     </div>
@@ -233,15 +233,15 @@ export default function Docs() {
               <div className="docs-paper border rounded-2xl p-6 tablet:p-8" style={{ backgroundColor: 'var(--sw-card-bg)', borderColor: 'var(--sw-border)' }}>
                 <div className="flex flex-col gap-6">
                   <p className="text-lg leading-relaxed" style={{ color: 'var(--sw-text-primary)' }}>
-                    <strong className="text-emerald-600 dark:text-emerald-400">Your files never leave your device.</strong> SyncWatch is a "bring your own file" platform. When you select a video, it is read entirely locally by your browser.
+                    <strong className="text-emerald-600 dark:text-emerald-400">Your local video bytes stay on your device.</strong> SyncWatch is a "bring your own file" platform. When you select a video, it is read entirely locally by your browser.
                   </p>
 
                   <div>
-                    <p className="mb-4 font-medium" style={{ color: 'var(--sw-text-secondary)' }}>The only data sent to our server is:</p>
+                    <p className="mb-4 font-medium" style={{ color: 'var(--sw-text-secondary)' }}>Room data sent to our server includes:</p>
                     <ul className="space-y-3">
                       <li className="flex items-start gap-3" style={{ color: 'var(--sw-text-secondary)' }}>
                         <Lock size={18} className="text-emerald-500/70 shrink-0 mt-1" />
-                        <span>An acoustic fingerprint of the audio track (to ensure everyone is watching the same content, even if resolutions differ).</span>
+                        <span>A local file matching digest, filename and byte size.</span>
                       </li>
                       <li className="flex items-start gap-3" style={{ color: 'var(--sw-text-secondary)' }}>
                         <Play size={18} className="text-emerald-500/70 shrink-0 mt-1" />
@@ -249,7 +249,7 @@ export default function Docs() {
                       </li>
                       <li className="flex items-start gap-3" style={{ color: 'var(--sw-text-secondary)' }}>
                         <MessageSquare size={18} className="text-emerald-500/70 shrink-0 mt-1" />
-                        <span>Chat messages and emoji reactions.</span>
+                        <span>Chat messages, reactions, presence and connection metadata. Voice and subtitle sharing can use separate peer connections.</span>
                       </li>
                     </ul>
                   </div>

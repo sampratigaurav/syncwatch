@@ -3,8 +3,9 @@ import crypto from 'crypto';
 import { promisify } from 'util';
 import { getRoom, setRoom, deleteRoom, redisClient } from '../rooms/RoomManager';
 import { RateLimiterRedis } from 'rate-limiter-flexible';
-import { EVENTS } from '../../../shared/socketEvents';
+import { EVENTS, LOCAL_PROTOCOL } from '../../../shared/socketEvents';
 import { Participant, RoomState, PlaybackEvent, ControlPolicy } from '../../../shared/types';
+import { clearRoomFile, validLocalIdentity } from '../rooms/localOnly';
 import { auth } from '../firebase';
 
 const pbkdf2Async = promisify(crypto.pbkdf2);
@@ -40,7 +41,6 @@ const getPinRateLimiter = () => {
 const MAX_CHAT_PER_WINDOW = 5;
 const CHAT_WINDOW_MS = 3_000;
 const MAX_FILE_NAME_LENGTH = 255;
-const VALID_HASH_RE = /^[0-9a-f]{64}$/i; // SHA-256 hex string
 const VALID_CONTROL_POLICIES: ControlPolicy[] = ['host_only', 'everyone', 'selected'];
 
 function getClientIp(socket: Socket): string {
@@ -51,6 +51,7 @@ function getClientIp(socket: Socket): string {
 // Node-local reverse index: socketId → roomId.
 // Socket connections are always owned by one node, so this per-process Map is correct.
 const socketToRoom = new Map<string, string>();
+const fileQueues = new Map<string, Promise<void>>();
 
 function canControl(room: RoomState, socketId: string): boolean {
   if (room.controlPolicy === 'everyone') return true;
@@ -119,8 +120,13 @@ export const setupSocketHandlers = (io: Server) => {
       }
     });
 
-    socket.on(EVENTS.JOIN_ROOM, async (payload: { roomId: string, nickname: string, password?: string, reconnectToken?: string, avatarUrl?: string }) => {
+    socket.on(EVENTS.JOIN_ROOM, async (payload: { roomId: string, nickname: string, password?: string, reconnectToken?: string, avatarUrl?: string, localProtocol?: number }) => {
       if (!payload) return;
+      if (payload.localProtocol !== LOCAL_PROTOCOL) {
+        socket.emit(EVENTS.CLIENT_UPDATE_REQUIRED);
+        socket.emit('error', { message: 'Refresh SyncWatch before joining a room.' });
+        return;
+      }
       const { roomId, nickname, password, reconnectToken } = payload;
 
       if (typeof roomId !== 'string') {
@@ -288,6 +294,7 @@ export const setupSocketHandlers = (io: Server) => {
         role,
         status: existing ? existing.status : 'disconnected',
         fileHash: existing ? existing.fileHash : null,
+        fileSize: existing?.fileSize ?? null,
         latencyMs: existing ? existing.latencyMs : 0,
         joinedAt: existing ? existing.joinedAt : Date.now(),
         avatarUrl: payload.avatarUrl || (existing ? existing.avatarUrl : undefined)
@@ -319,67 +326,75 @@ export const setupSocketHandlers = (io: Server) => {
       socket.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, participant);
     });
 
-    socket.on(EVENTS.FILE_VERIFIED, async (payload: { hash: string, size: number, name: string }) => {
-      // Validate payload fields before trusting them
-      if (
-        !payload ||
-        typeof payload.hash !== 'string' || !VALID_HASH_RE.test(payload.hash) ||
-        typeof payload.size !== 'number' || !Number.isFinite(payload.size) || payload.size < 0 ||
-        typeof payload.name !== 'string' || payload.name.length === 0 || payload.name.length > MAX_FILE_NAME_LENGTH
-      ) {
-        socket.emit('error', { message: 'Invalid file verification payload' });
-        return;
-      }
-
+    // Serialize file-selection mutations in this process. Room protocol
+    // revisions and multi-node atomic transitions are planned for Phase 1.
+    const withFileRoom = (work: (room: RoomState, participant: Participant) => Promise<void>) => {
       const roomId = socketToRoom.get(socket.id);
       if (!roomId) return;
-      const room = await getRoom(roomId);
-      if (!room) return;
-      const participant = room.participants.get(socket.id);
-      if (!participant) return;
+      const previous = fileQueues.get(roomId) || Promise.resolve();
+      const next = previous.catch(() => {}).then(async () => {
+        if (socketToRoom.get(socket.id) !== roomId) return;
+        const room = await getRoom(roomId);
+        const participant = room?.participants.get(socket.id);
+        if (room && participant) await work(room, participant);
+      });
+      fileQueues.set(roomId, next);
+      void next.catch(() => socket.emit('error', { message: 'File verification failed' })).finally(() => {
+        if (fileQueues.get(roomId) === next) fileQueues.delete(roomId);
+      });
+      return next;
+    };
 
+    socket.on(EVENTS.FILE_SELECTION_STARTED, () => withFileRoom(async (room, participant) => {
       if (participant.role === 'host') {
-        room.fileHash = payload.hash;
-        room.fileName = payload.name;
-        room.fileSize = payload.size;
-        participant.status = 'ready';
-        participant.fileHash = payload.hash;
-
-        socket.emit(EVENTS.FILE_MATCH);
-        io.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, participant);
-
-        // Let any waiting viewers know if they match now
-        for (const [vId, viewer] of room.participants.entries()) {
-          if (vId !== socket.id && viewer.fileHash) {
-            if (viewer.fileHash === payload.hash) {
-              viewer.status = 'ready';
-              io.to(vId).emit(EVENTS.FILE_MATCH);
-              io.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, viewer);
-            } else {
-              viewer.status = 'disconnected';
-              io.to(vId).emit(EVENTS.FILE_MISMATCH);
-            }
-          }
-        }
+        clearRoomFile(room);
+        await setRoom(room);
+        io.to(room.id).emit(EVENTS.HOST_FILE_CHANGED, null);
+        io.to(room.id).emit(EVENTS.FORCE_PAUSE);
+        for (const p of room.participants.values()) io.to(room.id).emit(EVENTS.PARTICIPANT_UPDATE, p);
       } else {
-        if (room.fileHash) {
-          if (room.fileHash === payload.hash && room.fileSize === payload.size) {
-            participant.fileHash = payload.hash;
-            participant.status = 'ready';
-            socket.emit(EVENTS.FILE_MATCH);
-            io.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, participant);
-          } else {
-            participant.status = 'disconnected';
-            socket.emit(EVENTS.FILE_MISMATCH);
-            io.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, participant);
-          }
-        } else {
-          // Tentatively set hash, but wait for host
-          participant.fileHash = payload.hash;
-        }
+        participant.fileHash = null;
+        participant.fileSize = null;
+        participant.status = 'disconnected';
+        await setRoom(room);
+        io.to(room.id).emit(EVENTS.PARTICIPANT_UPDATE, participant);
       }
+    }));
 
-      await setRoom(room);
+    socket.on(EVENTS.FILE_VERIFIED, (payload: { hash: string, size: number, name: string, confirmHostHash?: string }) => {
+      if (!payload || !validLocalIdentity(payload.hash, payload.size) ||
+          typeof payload.name !== 'string' || payload.name.length === 0 || payload.name.length > MAX_FILE_NAME_LENGTH) {
+        socket.emit('error', { message: 'Invalid local file identity. Refresh and select a video.' });
+        return;
+      }
+      return withFileRoom(async (room, participant) => {
+        const { hash, size, name } = payload;
+        if (participant.role === 'host') {
+          const changed = room.fileHash !== hash || room.fileSize !== size;
+          if (changed) clearRoomFile(room);
+          room.fileHash = hash;
+          room.fileSize = size;
+          room.fileName = name;
+          participant.status = 'ready';
+          participant.fileHash = hash;
+          participant.fileSize = size;
+          await setRoom(room);
+          if (changed) {
+            io.to(room.id).emit(EVENTS.HOST_FILE_CHANGED, { hash, size });
+            for (const p of room.participants.values()) io.to(room.id).emit(EVENTS.PARTICIPANT_UPDATE, p);
+          } else io.to(room.id).emit(EVENTS.PARTICIPANT_UPDATE, participant);
+          socket.emit(EVENTS.FILE_MATCH, { hash, size, hostHash: hash });
+        } else {
+          const hostHash = room.fileHash ?? undefined;
+          const match = Boolean(hostHash && ((hostHash === hash && room.fileSize === size) || payload.confirmHostHash === hostHash));
+          participant.fileHash = match ? hash : null;
+          participant.fileSize = match ? size : null;
+          participant.status = match ? 'ready' : 'disconnected';
+          await setRoom(room);
+          socket.emit(match ? EVENTS.FILE_MATCH : EVENTS.FILE_MISMATCH, { hash, size, hostHash, waiting: !hostHash });
+          io.to(room.id).emit(EVENTS.PARTICIPANT_UPDATE, participant);
+        }
+      });
     });
 
     socket.on(EVENTS.PLAYBACK_EVENT, async (payload: PlaybackEvent) => {
@@ -391,6 +406,7 @@ export const setupSocketHandlers = (io: Server) => {
       const participant = room.participants.get(socket.id);
       if (!participant) return;
 
+      if (!room.fileHash || !validLocalIdentity(participant.fileHash, participant.fileSize)) return;
       if (!canControl(room, socket.id)) return;
 
       const validActions = ['play', 'pause', 'seek', 'sync_check', 'subtitle_toggle', 'subtitle_track_change', 'playback_rate_change'];
@@ -497,29 +513,8 @@ export const setupSocketHandlers = (io: Server) => {
       });
     });
 
-    socket.on(EVENTS.SET_MAGNET_LINK, async (payload: { magnetURI: string }) => {
-      if (!payload || typeof payload.magnetURI !== 'string' || payload.magnetURI.length > 5000) return;
-      const roomId = socketToRoom.get(socket.id);
-      if (!roomId) return;
-      const room = await getRoom(roomId);
-      if (!room) return;
-      const participant = room.participants.get(socket.id);
-      if (!participant || participant.role !== 'host') return;
-
-      room.magnetURI = payload.magnetURI;
-      participant.status = 'ready';
-      
-      await setRoom(room);
-      
-      const roomStatePayload = {
-        ...room,
-        participants: Array.from(room.participants.values())
-      };
-
-      delete (roomStatePayload as any).password;
-      delete (roomStatePayload as any).passwordSalt;
-
-      io.to(roomId).emit(EVENTS.ROOM_STATE, roomStatePayload);
+    socket.on(EVENTS.SET_MAGNET_LINK, () => {
+      socket.emit('error', { message: 'Magnet sharing is disabled. Reload SyncWatch and choose a local file.' });
     });
 
     socket.on(EVENTS.BUFFERING_STATE, async (payload: { isBuffering: boolean }) => {
@@ -536,6 +531,7 @@ export const setupSocketHandlers = (io: Server) => {
       const participant = room.participants.get(socket.id);
       if (!participant) return;
 
+      if (!room.fileHash || !validLocalIdentity(participant.fileHash, participant.fileSize)) return;
       participant.status = payload.isBuffering ? 'buffering' : 'ready';
       io.to(roomId).emit(EVENTS.PARTICIPANT_UPDATE, participant);
 

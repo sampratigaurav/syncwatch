@@ -1,6 +1,10 @@
+export const LOCAL_PROTOCOL = 1;
+
 export const EVENTS = {
   // client → server
   JOIN_ROOM: 'join_room',
+  FILE_SELECTION_STARTED: 'file_selection_started',
+  HOST_FILE_CHANGED: 'host_file_changed',
   FILE_VERIFIED: 'file_verified',
   PLAYBACK_EVENT: 'playback_event',
   BUFFERING_STATE: 'buffering_state',
@@ -14,6 +18,7 @@ export const EVENTS = {
 
   // server → client
   RECONNECT_TOKEN: 'reconnect_token',
+  CLIENT_UPDATE_REQUIRED: 'client_update_required',
   ROOM_STATE: 'room_state',
   PLAYBACK_BROADCAST: 'playback_broadcast',
   PARTICIPANT_UPDATE: 'participant_update',

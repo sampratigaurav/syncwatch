@@ -9,6 +9,7 @@ export interface Participant {
   role: ParticipantRole
   status: ParticipantStatus
   fileHash: string | null
+  fileSize?: number | null
   latencyMs: number
   joinedAt: number
   avatarUrl?: string

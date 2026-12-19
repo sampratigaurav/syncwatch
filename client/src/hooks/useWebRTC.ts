@@ -22,7 +22,6 @@ interface WebRTCState {
   initiateCall: (targetId: string) => Promise<void>;
   createPeerConnection: (targetId: string) => RTCPeerConnection;
   sendSubtitlePayload: (payload: string) => void;
-  sendFingerprintPayload: (payload: number[] | { size: number, duration: number }) => void;
 }
 
 const ICE_SERVERS: RTCConfiguration = {
@@ -63,26 +62,12 @@ const setupDataChannel = (dc: RTCDataChannel, targetId: string) => {
       dc.send(JSON.stringify({ type: 'END' }));
     }
 
-    const fingerprintPayload = useRoomStore.getState().cachedFingerprintPayload;
-    if (fingerprintPayload !== null) {
-      dc.send(JSON.stringify({ type: 'FINGERPRINT', payload: fingerprintPayload }));
-    }
   };
-
-  let lastFingerprintTime = 0;
 
   dc.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
-      if (data.type === 'FINGERPRINT') {
-        const now = Date.now();
-        if (now - lastFingerprintTime < 5000) {
-          console.warn("Ignoring rapid fingerprint verification request to prevent CPU exhaustion.");
-          return;
-        }
-        lastFingerprintTime = now;
-        useRoomStore.getState().setCachedFingerprintPayload(data.payload);
-      } else if (data.type === 'START') {
+      if (data.type === 'START') {
         chunkBuffer = [];
       } else if (data.type === 'CHUNK') {
         chunkBuffer.push(data.payload);
@@ -140,15 +125,6 @@ export const useWebRTC = create<WebRTCState>((set, get) => ({
           dc.send(JSON.stringify({ type: 'CHUNK', payload: chunk, index }));
         });
         dc.send(JSON.stringify({ type: 'END' }));
-      }
-    });
-  },
-
-  sendFingerprintPayload: (payload: number[] | { size: number, duration: number }) => {
-    const { dataChannels } = get();
-    dataChannels.forEach((dc) => {
-      if (dc.readyState === 'open') {
-        dc.send(JSON.stringify({ type: 'FINGERPRINT', payload }));
       }
     });
   },

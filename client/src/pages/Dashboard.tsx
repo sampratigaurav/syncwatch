@@ -6,7 +6,7 @@ import { useRoomStore } from '../store/roomStore';
 import { useShallow } from 'zustand/react/shallow';
 import { SERVER_URL } from '../lib/config';
 import { socket } from '../hooks/useSocket';
-import { EVENTS } from '../../../shared/socketEvents';
+import { EVENTS, LOCAL_PROTOCOL } from '../../../shared/socketEvents';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { m, LazyMotion, domAnimation, AnimatePresence, useReducedMotion } from 'framer-motion';
@@ -265,7 +265,7 @@ export default function Dashboard() {
         socket.once(EVENTS.ROOM_STATE, handleRoomState);
 
         if (!socket.connected) socket.connect();
-        socket.emit(EVENTS.JOIN_ROOM, { roomId: code, nickname: trimmed, password: pin, avatarUrl: useRoomStore.getState().avatarUrl || undefined });
+        socket.emit(EVENTS.JOIN_ROOM, { roomId: code, localProtocol: LOCAL_PROTOCOL, nickname: trimmed, password: pin, avatarUrl: useRoomStore.getState().avatarUrl || undefined });
       } else {
         useRoomStore.getState().setRoomPassword(null);
         setRoomId(code);

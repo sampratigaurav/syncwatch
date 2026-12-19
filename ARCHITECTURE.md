@@ -11,7 +11,7 @@ Welcome to the technical deep-dive of SyncWatch. This document outlines the syst
 │                     Browser (Alice)                  │
 │  ┌───────────────┐   File: movie.mp4 (local)         │
 │  │  VideoPlayer  │   Hash: Perceptual Audio          │
-│  │  (HTML5 <vid>)│   Fingerprint (RMS Energy Bins)   │
+│  │  (HTML5 <vid>)│   Local file matching digest   │
 │  └──────┬────────┘                                   │
 │         │ play/pause/seek events                     │
 │  ┌──────▼────────┐                                   │
@@ -51,18 +51,11 @@ Latency comp  → Frame-perfect pause sync delays local playback by half RTT (la
 
 ---
 
-## 🧠 How Perceptual Sync (File Verification) Works
+## Local file verification
 
-To support different encodings and qualities of the same video (e.g., 4K vs 1080p), SyncWatch uses an acoustic fingerprinting system instead of strict cryptographic hashing.
+Every viewer chooses a browser-compatible local file. The browser hashes ordered 4 MiB chunks with SHA-256, then hashes the size-prefixed list of digests. Only the match key, filename and size are sent to the room server. Identical files match without microphone access. A different encoding requires explicit confirmation of the current host identity and same edit/timeline. A match key is not proof of successful decoding or timeline alignment.
 
-1. **Host picks file:** Web Audio API decodes the first 10MB of the audio track. A Web Worker calculates RMS energy across 100ms bins, yielding an array of ~100 floats (Acoustic Fingerprint).
-2. **Host emits:** Caches fingerprint locally, broadcasts it directly to peers via WebRTC Data Channels, and sends a dummy 'file_verified' hash to trick the server into a 'ready' state.
-3. **Viewer picks file:** Computes their own local acoustic fingerprint.
-4. **Viewer compares:** Receives the host's fingerprint via WebRTC. A Web Worker runs a Pearson Correlation (requires > 0.85 match).
-5. **Server compares:** If the local Web Worker approves, the viewer sends the identical dummy hash to the server. The server sees a 100% hash match and sets `viewer.status = 'ready'`.
-6. **Room is ready:** Once all `participants.status === 'ready'`, playback can begin.
-
-If the first 10MB of the file lacks the `moov` atom (making it undecodable), the system gracefully falls back to passing the `file.size` over WebRTC and ensuring viewers are within a ±5% size tolerance. Analysis runs entirely **off the main thread** via a Web Worker — even a 10 GB file does not freeze the UI.
+Selections invalidate readiness and replacement revokes the previous object URL. Legacy magnet state and placeholder identities are rejected. Older browser tabs must be closed or refreshed before choosing files; the server cannot stop already-running old peer-to-peer code. Voice and subtitle sharing remain separate.
 
 ---
 

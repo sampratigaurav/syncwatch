@@ -22,6 +22,7 @@ export const useRoomStore = create<RoomStore>((set, get, api) => ({
 
   clearRoomState: () => {
     const state = get();
+    if (state.localFileUrl) URL.revokeObjectURL(state.localFileUrl);
     if (state.subtitleBlobUrl) {
       URL.revokeObjectURL(state.subtitleBlobUrl);
     }
@@ -36,8 +37,10 @@ export const useRoomStore = create<RoomStore>((set, get, api) => ({
       chatMessages: [],
       latencyMs: 0,
       localFileUrl: null,
-      magnetURI: null,
-      isTorrent: false,
+      localFileSize: null,
+      hostFile: null,
+      manualMatch: null,
+      mismatchError: null,
       controlPolicy: 'host_only',
       controllerIds: [],
       lastActionAt: 0,
