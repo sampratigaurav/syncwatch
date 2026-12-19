@@ -4,16 +4,13 @@
   "version": "1.0.0",
   "description": "Watch YouTube together in perfect sync",
   "permissions": [
-    "activeTab",
     "storage",
-    "scripting",
     "tabs",
-    "offscreen",
-    "webNavigation"
+    "scripting"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
-    "https://youtube.com/*"
+    "https://syncwatch-backend-vwk3.onrender.com/*"
   ],
   "action": {
     "default_popup": "src/popup/index.html",
@@ -30,13 +27,21 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.youtube.com/*"],
-      "js": ["src/content/index.tsx"],
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "src/content/index.tsx"
+      ],
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://www.youtube.com/*"],
-      "js": ["src/page/index.ts"],
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "src/page/index.ts"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     }
@@ -46,5 +51,6 @@
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "minimum_chrome_version": "116"
 }

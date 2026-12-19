@@ -10,6 +10,8 @@ let socket: Socket | null = null
 let pingInterval: ReturnType<typeof setInterval> | null = null
 let pingSentAt = 0
 
+let admittedPlayback: RoomStatePayload['playback'] | null = null
+let matchingVideo = false
 let state: ExtensionState = { ...DEFAULT_STATE }
 
 export function getSocket(): Socket | null {
@@ -78,13 +80,7 @@ function toParticipant(p: ServerParticipant): Participant {
 // ─── Socket init ──────────────────────────────────────────────────────────────
 
 export function initSocket(onYouTubeTabNeeded?: () => Promise<number | null>): Socket {
-  if (socket?.connected) return socket
-
-  // Tear down any stale socket first
-  if (socket) {
-    socket.removeAllListeners()
-    socket.disconnect()
-  }
+  if (socket) return socket
 
   socket = io(SERVER_URL, {
     reconnection: true,
@@ -97,11 +93,13 @@ export function initSocket(onYouTubeTabNeeded?: () => Promise<number | null>): S
 
   // ── connect ─────────────────────────────────────────────────────────────────
   socket.on('connect', async () => {
+    const shouldRejoin = !joining
     patchState({ connectionStatus: 'connected' })
+    startPingInterval()
     await saveState({ connectionStatus: 'connected' })
 
     // Re-join room after service-worker wake / reconnect
-    if (state.roomId && state.nickname) {
+    if (shouldRejoin && state.roomId && state.nickname) {
       socket!.emit(SOCKET_EVENTS.JOIN_ROOM, {
         roomId: state.roomId,
         nickname: state.nickname,
@@ -133,12 +131,21 @@ export function initSocket(onYouTubeTabNeeded?: () => Promise<number | null>): S
 
     const me = data.participants.find(p => p.id === mySocketId)
     // Fall back to whatever role we already have (e.g. restored from storage)
-    const myRole: 'host' | 'viewer' = me?.role ?? state.role ?? 'viewer'
+    if (!me || data.id !== state.roomId) return
+    const myRole: 'host' | 'viewer' = me.role
 
+    admittedPlayback = data.playback
+    matchingVideo = false
     const participants: Participant[] = data.participants.map(toParticipant)
 
-    patchState({ participants, role: myRole, isInRoom: true })
+    patchState({ participants, role: myRole, isInRoom: true, connectionStatus: 'connected' })
     await saveState({ role: myRole })
+    // Announce the selected video after admission, including reconnects.
+    if (state.videoId) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state.videoId))
+      const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+      socket?.emit(SOCKET_EVENTS.FILE_VERIFIED, { hash, name: `YouTube: ${state.videoId}`, size: 0 })
+    }
     notifyPopup({ type: 'STATE_UPDATE', state })
   })
 
@@ -169,8 +176,21 @@ export function initSocket(onYouTubeTabNeeded?: () => Promise<number | null>): S
     notifyPopup({ type: 'STATE_UPDATE', state })
   })
 
+  socket.on('file_match', async () => {
+    matchingVideo = true
+    if (state.role !== 'viewer' || !admittedPlayback) return
+    const playback = admittedPlayback
+    admittedPlayback = null
+    const tabId = onYouTubeTabNeeded ? await onYouTubeTabNeeded() : null
+    if (tabId === null) return
+    const elapsed = playback.isPlaying ? Math.max(0, (Date.now() - playback.lastUpdatedAt) / 1000) : 0
+    await chrome.tabs.sendMessage(tabId, { type: 'APPLY_PLAYBACK', action: playback.isPlaying ? 'play' : 'pause', currentTime: playback.currentTime + elapsed }).catch(() => {})
+  })
+  socket.on('file_mismatch', () => { matchingVideo = false })
+
   // ── playback_broadcast ───────────────────────────────────────────────────────
   socket.on(SOCKET_EVENTS.PLAYBACK_BROADCAST, async (data: PlaybackBroadcastPayload) => {
+    if (!matchingVideo) return
     const tabId = onYouTubeTabNeeded ? await onYouTubeTabNeeded() : null
     if (tabId === null) return
 
@@ -217,4 +237,42 @@ export function disconnectSocket(): void {
   socket?.removeAllListeners()
   socket?.disconnect()
   socket = null
+}
+
+
+let joining = false
+/** Resolve only after the server includes this socket in the requested room. */
+export function joinRoom(roomId: string, nickname: string, password?: string): Promise<void> {
+  if (!socket || joining) return Promise.reject(new Error('A room request is already in progress.'))
+  const current = socket
+  joining = true
+  patchState({ roomId, nickname, isInRoom: false, connectionStatus: 'connecting' })
+  return new Promise((resolve, reject) => {
+    const cleanups: Array<() => void> = []
+    const finish = (error?: string) => {
+      clearTimeout(timer)
+      cleanups.forEach(cleanup => cleanup())
+      joining = false
+      if (error) {
+        patchState({ roomId: null, role: null, isInRoom: false })
+        reject(new Error(error))
+      } else resolve()
+    }
+    const listen = (event: string, handler: (...args: any[]) => void) => {
+      current.on(event, handler)
+      cleanups.push(() => current.off(event, handler))
+    }
+    const timer = setTimeout(() => finish('The room took too long to respond. Please try again.'), 25000)
+    listen(SOCKET_EVENTS.ROOM_STATE, (data: RoomStatePayload) => {
+      if (data.id === roomId && data.participants.some(p => p.id === current.id)) finish()
+    })
+    listen('room_not_found', () => finish('This room has ended or the invite has expired.'))
+    listen('room_requires_password', () => finish('This room needs a PIN. Enter it below.'))
+    listen('wrong_password', (data: { message?: string }) => finish(data?.message || 'Incorrect room PIN.'))
+    listen('error', (data: { message?: string }) => finish(data?.message || 'Could not join this room.'))
+    listen('connect_error', () => finish('Could not reach SyncWatch. Please try again.'))
+    const send = () => current.emit(SOCKET_EVENTS.JOIN_ROOM, { roomId, nickname, password })
+    if (current.connected) send()
+    else { current.once('connect', send); cleanups.push(() => current.off('connect', send)) }
+  })
 }

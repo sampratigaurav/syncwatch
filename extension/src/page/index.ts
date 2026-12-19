@@ -6,4 +6,8 @@
  */
 import { initYouTubeAdapter } from './youtubeAdapter'
 
-initYouTubeAdapter()
+const scope = window as Window & { __syncWatchPageReady?: boolean }
+if (!scope.__syncWatchPageReady) {
+  scope.__syncWatchPageReady = true
+  initYouTubeAdapter()
+}

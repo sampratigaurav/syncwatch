@@ -30,7 +30,7 @@ export const DEFAULT_STATE: ExtensionState = {
 
 export type ExtensionMessage =
   | { type: 'CREATE_ROOM'; nickname: string }
-  | { type: 'JOIN_ROOM'; roomId: string; nickname: string }
+  | { type: 'JOIN_ROOM'; roomId: string; nickname: string; password?: string }
   | { type: 'LEAVE_ROOM' }
   | { type: 'GET_STATE' }
   | { type: 'PLAYBACK_EVENT'; action: string; currentTime: number; timestamp: number }

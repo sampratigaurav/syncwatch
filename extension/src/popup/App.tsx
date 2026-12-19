@@ -1,3 +1,5 @@
+import { detectVideo } from './detectVideo'
+import { createInvite, parseInvite } from '../shared/invite'
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import type { ExtensionState, ExtensionMessage, MessageResponse, Participant } from '../shared/messages'
 
@@ -64,20 +66,11 @@ export default function App(): React.JSX.Element {
 
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const tab = tabs[0]
-      if (!tab?.url?.includes('youtube.com/watch')) return
-      // Probe the content script — if it's not running (tab was open before
-      // extension load) the sendMessage will error and we show the refresh prompt.
-      chrome.tabs.sendMessage(
-        tab.id!,
-        { type: 'PING' } satisfies ExtensionMessage,
-        () => {
-          if (chrome.runtime.lastError) {
-            setIsYouTube('needs-refresh')
-          } else {
-            setIsYouTube('ready')
-          }
-        },
-      )
+      if (!tab?.url?.startsWith('https://www.youtube.com/watch?')) return
+      const invite = parseInvite(tab.url)
+      if (invite) setRoomCode(invite.roomId)
+      detectVideo(tab.id!).then(ready => setIsYouTube(ready ? 'ready' : 'needs-refresh'))
+        .catch(() => setIsYouTube('needs-refresh'))
     })
 
     const listener = (msg: ExtensionMessage) => {
@@ -108,7 +101,7 @@ export default function App(): React.JSX.Element {
     )
   }, [nickname])
 
-  const handleJoin = useCallback(() => {
+  const handleJoin = useCallback(async () => {
     if (nickname.trim().length < 2) {
       setError('Nickname must be at least 2 characters')
       return
@@ -120,10 +113,20 @@ export default function App(): React.JSX.Element {
     setError('')
     setIsBusy(true)
     chrome.storage.local.set({ nickname: nickname.trim() })
+    const invite = parseInvite(roomCode.trim())
+    if (invite) {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+        if (!tab?.id) throw new Error('Open a browser tab first.')
+        await chrome.tabs.update(tab.id, { url: createInvite(invite) })
+        window.close()
+      } catch { setError('Could not open the invite. Open the link in a new tab.'); setIsBusy(false) }
+      return
+    }
     chrome.runtime.sendMessage(
       {
         type: 'JOIN_ROOM',
-        roomId: roomCode.trim().toUpperCase(),
+        roomId: parseInvite(roomCode.trim())?.roomId ?? roomCode.trim(),
         nickname: nickname.trim(),
       } satisfies ExtensionMessage,
       (response: MessageResponse | undefined) => {
@@ -148,12 +151,12 @@ export default function App(): React.JSX.Element {
 
   const handleCopy = useCallback(() => {
     if (extState?.roomId) {
-      navigator.clipboard.writeText(extState.roomId).then(() => {
+      Promise.resolve().then(() => navigator.clipboard.writeText(createInvite({ roomId: extState.roomId!, videoId: extState.videoId ?? '' }))).then(() => {
         setCopied(true)
         setTimeout(() => setCopied(false), 2_000)
-      })
+      }).catch(() => setError('Could not copy the invite. Please try again.'))
     }
-  }, [extState?.roomId])
+  }, [extState?.roomId, extState?.videoId])
 
   // ── Render ───────────────────────────────────────────────────────────────────
 
@@ -167,6 +170,7 @@ export default function App(): React.JSX.Element {
         leaveArmed={leaveArmed}
         onCopy={handleCopy}
         onLeave={handleLeave}
+        error={error}
       />
     )
   }
@@ -270,7 +274,7 @@ function IdleView({
       {/* Create Room */}
       <button
         style={{ ...S.btnPrimary, opacity: isBusy ? 0.6 : 1 }}
-        disabled={isBusy}
+        disabled={isBusy || isYouTube !== 'ready'}
         onClick={onCreate}
       >
         {isBusy ? <Spinner /> : 'Create Room'}
@@ -289,14 +293,14 @@ function IdleView({
           style={{ ...S.input, flex: 1, fontFamily: 'monospace', letterSpacing: 2, textTransform: 'uppercase' }}
           type="text"
           value={roomCode}
-          placeholder="ROOM CODE"
-          maxLength={12}
-          onChange={e => setRoomCode(e.target.value.toUpperCase())}
+          placeholder="Code or invite link"
+          maxLength={512}
+          onChange={e => setRoomCode(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') onJoin() }}
         />
         <button
           style={{ ...S.btnSecondary, opacity: isBusy ? 0.6 : 1 }}
-          disabled={isBusy}
+          disabled={isBusy || isYouTube !== 'ready'}
           onClick={onJoin}
         >
           {isBusy ? <Spinner /> : 'Join'}
@@ -317,9 +321,10 @@ interface InRoomViewProps {
   leaveArmed: boolean
   onCopy: () => void
   onLeave: () => void
+  error: string
 }
 
-function InRoomView({ state, copied, leaveArmed, onCopy, onLeave }: InRoomViewProps): React.JSX.Element {
+function InRoomView({ state, copied, leaveArmed, onCopy, onLeave, error }: InRoomViewProps): React.JSX.Element {
   const host = state.participants.find(p => p.role === 'host')
 
   return (
@@ -338,10 +343,11 @@ function InRoomView({ state, copied, leaveArmed, onCopy, onLeave }: InRoomViewPr
       <div style={S.roomCodeBox}>
         <div style={S.roomCode}>{state.roomId}</div>
         <button style={S.copyBtn} onClick={onCopy}>
-          {copied ? '✓ Copied' : 'Copy'}
+          {copied ? '✓ Copied' : 'Copy invite'}
         </button>
       </div>
 
+      {error && <div role="alert" style={S.error}>{error}</div>}
       {/* Role badge */}
       <div style={{ marginBottom: 12 }}>
         {state.role === 'host' ? (

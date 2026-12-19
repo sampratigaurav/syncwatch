@@ -1,7 +1,7 @@
 // Offscreen document for WebRTC and WebSocket connections
 // This isolates the microphone permissions and socket connections from the content script
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.target !== 'offscreen') return;
 
   switch (message.type) {

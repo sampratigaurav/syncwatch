@@ -1,5 +1,6 @@
 import {
   initSocket,
+  joinRoom,
   getSocket,
   getState,
   patchState,
@@ -15,27 +16,8 @@ import type { ExtensionMessage, MessageResponse, ExtensionState } from '../share
 const SERVER_URL = 'https://syncwatch-backend-vwk3.onrender.com'
 
 let activeYouTubeTabId: number | null = null
+let admissionBusy = false
 let driftInterval: ReturnType<typeof setInterval> | null = null
-
-// ─── Offscreen Document ────────────────────────────────────────────────────────
-
-let creatingOffscreen: Promise<void> | null = null;
-async function setupOffscreenDocument() {
-  const hasDocument = await chrome.offscreen.hasDocument();
-  if (hasDocument) return;
-
-  if (creatingOffscreen) {
-    await creatingOffscreen;
-  } else {
-    creatingOffscreen = chrome.offscreen.createDocument({
-      url: 'src/offscreen/index.html',
-      reasons: [chrome.offscreen.Reason.WEB_RTC, chrome.offscreen.Reason.USER_MEDIA],
-      justification: 'Background WebRTC connection and voice chat handling'
-    });
-    await creatingOffscreen;
-    creatingOffscreen = null;
-  }
-}
 
 // ─── Wake-readiness gate ──────────────────────────────────────────────────────
 // Message handlers must await this before reading state, so they don't race
@@ -44,10 +26,11 @@ let wakeReady: Promise<void>
 
 async function onWake(): Promise<void> {
   const stored = await loadState()
+  const binding = await chrome.storage.session.get('activeYouTubeTabId')
+  activeYouTubeTabId = typeof binding.activeYouTubeTabId === 'number' ? binding.activeYouTubeTabId : null
   patchState(stored)
 
   if (stored.roomId && stored.nickname) {
-    await setupOffscreenDocument()
     initSocket(getYouTubeTabId)
     startPingInterval()
     if (stored.role === 'host') startDriftCorrection()
@@ -71,17 +54,10 @@ async function getYouTubeTabId(): Promise<number | null> {
   if (activeYouTubeTabId !== null) {
     try {
       const tab = await chrome.tabs.get(activeYouTubeTabId)
-      if (tab.url?.includes('youtube.com/watch')) return activeYouTubeTabId
+      if (tab.url?.startsWith('https://www.youtube.com/watch?')) return activeYouTubeTabId
     } catch {
       activeYouTubeTabId = null
     }
-  }
-  const tabs = await chrome.tabs.query({
-    url: ['https://www.youtube.com/watch*', 'https://youtube.com/watch*'],
-  })
-  if (tabs[0]?.id !== undefined) {
-    activeYouTubeTabId = tabs[0].id
-    return tabs[0].id
   }
   return null
 }
@@ -107,7 +83,7 @@ function startDriftCorrection(): void {
       tabId,
       { type: 'GET_CURRENT_TIME' } satisfies ExtensionMessage,
       (response: { currentTime: number } | undefined) => {
-        if (chrome.runtime.lastError || response?.currentTime === undefined) return
+        if (chrome.runtime.lastError || typeof response?.currentTime !== 'number' || !Number.isFinite(response.currentTime)) return
         const socket = getSocket()
         if (socket?.connected) {
           socket.emit(SOCKET_EVENTS.PLAYBACK_EVENT, {
@@ -128,15 +104,6 @@ function stopDriftCorrection(): void {
   }
 }
 
-// ─── Keep-alive port ──────────────────────────────────────────────────────────
-
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== 'keepAlive') return
-  port.onDisconnect.addListener(() => {
-    // Content script tab closed — port gone
-  })
-})
-
 // ─── Main message handler ─────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener(
@@ -145,13 +112,37 @@ chrome.runtime.onMessage.addListener(
     sender: chrome.runtime.MessageSender,
     sendResponse: (r: MessageResponse | ExtensionState | { pong: true }) => void,
   ) => {
-    if (sender.tab?.id && sender.url?.includes('youtube.com')) {
+    if (!getState().isInRoom && sender.tab?.id && sender.url?.startsWith('https://www.youtube.com/')) {
       activeYouTubeTabId = sender.tab.id
     }
 
+    let ownsAdmission = false
     const handle = async (): Promise<void> => {
       // Wait for state to be restored from storage before handling any message.
       await wakeReady
+
+      if (message.type === 'CREATE_ROOM' || message.type === 'JOIN_ROOM') {
+        if (admissionBusy) {
+          sendResponse({ success: false, error: 'Already connecting to a room. Please wait.' })
+          return
+        }
+        if (getState().isInRoom) {
+          sendResponse({ success: false, error: 'Leave your current room first.' })
+          return
+        }
+        admissionBusy = true
+        ownsAdmission = true
+        const tab = sender.tab ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+        const url = tab?.url ? new URL(tab.url) : null
+        const videoId = url?.searchParams.get('v')
+        if (!tab?.id || url?.hostname !== 'www.youtube.com' || url.pathname !== '/watch' || !videoId) {
+          sendResponse({ success: false, error: 'Open a YouTube video first.' })
+          return
+        }
+        activeYouTubeTabId = tab.id
+        patchState({ videoId })
+        await chrome.storage.session.set({ activeYouTubeTabId })
+      }
 
       switch (message.type) {
 
@@ -161,6 +152,7 @@ chrome.runtime.onMessage.addListener(
           try {
             const res = await fetch(`${SERVER_URL}/api/rooms`, {
               method: 'POST',
+              signal: AbortSignal.timeout(15000),
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({}),
             })
@@ -173,21 +165,12 @@ chrome.runtime.onMessage.addListener(
             return
           }
 
-          await setupOffscreenDocument()
-          const socket = initSocket(getYouTubeTabId)
-          socket.emit(SOCKET_EVENTS.JOIN_ROOM, { roomId, nickname: message.nickname })
-
-          patchState({ roomId, nickname: message.nickname, role: 'host', isInRoom: true, connectionStatus: 'connecting' })
-          await saveState({ roomId, nickname: message.nickname, role: 'host', connectionStatus: 'connecting', videoId: getState().videoId, socketId: null })
+          initSocket(getYouTubeTabId)
+          await joinRoom(roomId, message.nickname)
+          await saveState({ roomId, nickname: message.nickname, role: getState().role, connectionStatus: 'connected', videoId: getState().videoId, socketId: null })
 
           startPingInterval()
           startDriftCorrection()
-
-          const vid = getState().videoId
-          if (vid) {
-            const hash = await sha256Hex(vid)
-            socket.emit(SOCKET_EVENTS.FILE_VERIFIED, { hash, name: `YouTube: ${vid}`, size: 0 })
-          }
 
           sendResponse({ success: true, roomId })
           notifyPopup({ type: 'STATE_UPDATE', state: getState() })
@@ -197,7 +180,7 @@ chrome.runtime.onMessage.addListener(
         // ── JOIN_ROOM ──────────────────────────────────────────────────────
         case 'JOIN_ROOM': {
           try {
-            const res = await fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(message.roomId)}/exists`)
+            const res = await fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(message.roomId)}/exists`, { signal: AbortSignal.timeout(15000) })
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
             const data = (await res.json()) as { exists: boolean }
             if (!data.exists) { sendResponse({ success: false, error: 'Room not found' }); return }
@@ -207,12 +190,9 @@ chrome.runtime.onMessage.addListener(
             return
           }
 
-          await setupOffscreenDocument()
-          const socket = initSocket(getYouTubeTabId)
-          socket.emit(SOCKET_EVENTS.JOIN_ROOM, { roomId: message.roomId, nickname: message.nickname })
-
-          patchState({ roomId: message.roomId, nickname: message.nickname, role: 'viewer', isInRoom: true, connectionStatus: 'connecting' })
-          await saveState({ roomId: message.roomId, nickname: message.nickname, role: 'viewer', connectionStatus: 'connecting', videoId: getState().videoId, socketId: null })
+          initSocket(getYouTubeTabId)
+          await joinRoom(message.roomId, message.nickname, message.password)
+          await saveState({ roomId: message.roomId, nickname: message.nickname, role: getState().role, connectionStatus: 'connected', videoId: getState().videoId, socketId: null })
 
           startPingInterval()
           sendResponse({ success: true })
@@ -240,7 +220,7 @@ chrome.runtime.onMessage.addListener(
         // ── PLAYBACK_EVENT ─────────────────────────────────────────────────
         case 'PLAYBACK_EVENT': {
           const state = getState()
-          if (!state.isInRoom) {
+          if (!state.isInRoom || state.role !== 'host' || sender.tab?.id !== activeYouTubeTabId) {
             console.warn('[SW] PLAYBACK_EVENT dropped — not in room')
             break
           }
@@ -261,6 +241,7 @@ chrome.runtime.onMessage.addListener(
 
         // ── PLAYER_READY ───────────────────────────────────────────────────
         case 'PLAYER_READY': {
+          if (getState().isInRoom && sender.tab?.id !== activeYouTubeTabId) break
           if (sender.tab?.id) activeYouTubeTabId = sender.tab.id
           patchState({ videoId: message.videoId })
           await saveState({ videoId: message.videoId })
@@ -274,12 +255,20 @@ chrome.runtime.onMessage.addListener(
           break
         }
 
+        case 'PLAYER_NOT_FOUND': {
+          if (sender.tab?.id === activeYouTubeTabId) patchState({ videoId: null })
+          break
+        }
+
         default:
           break
       }
     }
 
-    handle().catch(console.error)
+    handle().catch((error) => {
+      console.error('[SW] Request failed', error)
+      sendResponse({ success: false, error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' })
+    }).finally(() => { if (ownsAdmission) admissionBusy = false })
     return true
   },
 )

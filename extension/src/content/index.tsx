@@ -1,66 +1,22 @@
-import React from 'react'
-import { createRoot } from 'react-dom/client'
+import { mountInviteCard } from './InviteCard'
 import type { ExtensionMessage } from '../shared/messages'
-import tailwindCss from '../styles/tailwind.css?inline'
-import Sidebar from './Sidebar'
 
-// ─── Shadow DOM Injection ─────────────────────────────────────────────────────
-
-function injectSidebar() {
-  // Wait for the YouTube player container to exist
-  const container = document.getElementById('movie_player') || document.body;
-  if (container.querySelector('#syncwatch-root')) return;
-
-  const rootEl = document.createElement('div');
-  rootEl.id = 'syncwatch-root';
-  rootEl.style.position = 'absolute';
-  rootEl.style.top = '0';
-  rootEl.style.left = '0';
-  rootEl.style.width = '100%';
-  rootEl.style.height = '100%';
-  rootEl.style.zIndex = '999999'; // Ensure it's on top inside #movie_player
-  // pointerEvents = none on wrapper so it doesn't block video clicks when closed
-  rootEl.style.pointerEvents = 'none'; 
-  container.appendChild(rootEl);
-
-  const shadowRoot = rootEl.attachShadow({ mode: 'open' });
-  
-  const style = document.createElement('style');
-  style.textContent = tailwindCss;
-  shadowRoot.appendChild(style);
-  
-  const reactRoot = document.createElement('div');
-  reactRoot.style.height = '100%';
-  reactRoot.style.pointerEvents = 'auto'; // Re-enable pointer events for the react app
-  shadowRoot.appendChild(reactRoot);
-
-  createRoot(reactRoot).render(<Sidebar />);
-}
-
-// Observe DOM for the player, as it might load asynchronously in SPA
-const observer = new MutationObserver(() => {
-  if (document.getElementById('movie_player')) {
-    injectSidebar();
-  }
-});
-observer.observe(document.body, { childList: true, subtree: true });
-// Also try immediately
-injectSidebar();
-
-// ─── Keep service worker alive ────────────────────────────────────────────────
-
-function connectKeepAlive(): void {
-  const port = chrome.runtime.connect({ name: 'keepAlive' })
-  port.onDisconnect.addListener(() => { connectKeepAlive() })
-}
-connectKeepAlive()
+const scope = window as Window & { __syncWatchContentRuntime?: symbol }
+const instance = Symbol('SyncWatch content script')
+scope.__syncWatchContentRuntime = instance
 
 // ─── Page → Background relay ──────────────────────────────────────────────────
 
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (!isPageMessage(event.data)) return
+  if (scope.__syncWatchContentRuntime !== instance) return
+  if (event.source !== window || event.origin !== window.location.origin || !isPageMessage(event.data)) return
 
   const data = event.data
+
+  if (data.type === 'PLAYER_NOT_FOUND') {
+    chrome.runtime.sendMessage({ type: 'PLAYER_NOT_FOUND' }).catch(() => {})
+    return
+  }
 
   if (data.type === 'PLAYER_READY') {
     chrome.runtime.sendMessage(
@@ -101,7 +57,7 @@ chrome.runtime.onMessage.addListener(
 
     if (msg.type === 'GET_CURRENT_TIME') {
       const handler = (event: MessageEvent<unknown>) => {
-        if (!isPageMessage(event.data)) return
+        if (event.source !== window || event.origin !== window.location.origin || !isPageMessage(event.data)) return
         if (event.data.type !== 'CURRENT_TIME_RESPONSE') return
         window.removeEventListener('message', handler)
         sendResponse({ currentTime: event.data.currentTime })
@@ -121,7 +77,7 @@ chrome.runtime.onMessage.addListener(
 type PlayerReadyMsg       = { source: 'SYNCWATCH_PAGE'; type: 'PLAYER_READY'; videoId: string }
 type PlaybackEventMsg     = { source: 'SYNCWATCH_PAGE'; type: 'PLAYBACK_EVENT'; action: string; currentTime: number; timestamp: number }
 type CurrentTimeRespMsg   = { source: 'SYNCWATCH_PAGE'; type: 'CURRENT_TIME_RESPONSE'; currentTime: number }
-type PageMessage = PlayerReadyMsg | PlaybackEventMsg | CurrentTimeRespMsg
+type PageMessage = PlayerReadyMsg | PlaybackEventMsg | CurrentTimeRespMsg | { source: 'SYNCWATCH_PAGE'; type: 'PLAYER_NOT_FOUND' }
 
 function isPageMessage(data: unknown): data is PageMessage {
   return (
@@ -130,3 +86,5 @@ function isPageMessage(data: unknown): data is PageMessage {
     (data as Record<string, unknown>)['source'] === 'SYNCWATCH_PAGE'
   )
 }
+
+mountInviteCard()

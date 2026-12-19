@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 
 export default function Sidebar() {
   const [isOpen, setIsOpen] = useState(false);
@@ -8,7 +8,7 @@ export default function Sidebar() {
 
   useEffect(() => {
     // Listen for yt-navigate-start custom events
-    const handleNavigateStart = (e: any) => {
+    const handleNavigateStart = () => {
       // Show toast instead of immediate redirect
       setToastMessage("Host is navigating...");
       setTimeout(() => setToastMessage(null), 5000);

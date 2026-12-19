@@ -1,225 +1,118 @@
-/**
- * YouTube player adapter — runs in MAIN world.
- *
- * Has direct access to YouTube's JavaScript player element.
- * Detects play/pause/seek events and forwards them to the content script
- * via window.postMessage.  Applies remote events received from the content
- * script back onto the player, with echo-suppression to prevent loops.
- */
-
-// ─── YouTube player typings (subset we use) ──────────────────────────────────
-
+/** YouTube's player API is private: keep all integration details in this adapter. */
 interface YTPlayer extends HTMLElement {
   playVideo(): void
   pauseVideo(): void
   seekTo(seconds: number, allowSeekAhead: boolean): void
   getCurrentTime(): number
-  getDuration(): number
   getPlayerState(): number
-  getVideoData(): { video_id: string; title: string }
+  getVideoData(): { video_id: string }
 }
-
-const YT_STATE = {
-  UNSTARTED: -1,
-  ENDED: 0,
-  PLAYING: 1,
-  PAUSED: 2,
-  BUFFERING: 3,
-  CUED: 5,
-} as const
-
-// ─── Echo-suppression flag ────────────────────────────────────────────────────
-
-let isApplyingRemoteEvent = false
-
-// ─── Module-level player + poll handle references ────────────────────────────
 
 let player: YTPlayer | null = null
-let pollHandle: ReturnType<typeof setInterval> | null = null
-let lastPlayerState: number | null = null
-let lastReportedTime = 0
+let videoId = ''
+let lastState: number | null = null
+let lastTime = 0
+let lastPoll = 0
+let suppressUntil = 0
+let started = false
+let pendingRemote: { action: string; currentTime: number } | null = null
 
-// ─── Init ─────────────────────────────────────────────────────────────────────
+function post(payload: Record<string, unknown>): void {
+  window.postMessage({ source: 'SYNCWATCH_PAGE', ...payload }, window.location.origin)
+}
+
+function inAd(): boolean {
+  return !!player?.classList.contains('ad-showing') || !!player?.classList.contains('ad-interrupting')
+}
+
+function reset(): void {
+  player = null
+  videoId = ''
+  lastState = null
+  suppressUntil = 0
+}
 
 export function initYouTubeAdapter(): void {
-  trackNavigation()
-  waitForPlayer()
-}
-
-// ─── Navigation tracker (YouTube is a SPA) ───────────────────────────────────
-
-function trackNavigation(): void {
-  let lastVideoId = new URL(window.location.href).searchParams.get('v') ?? ''
-
+  if (started) return
+  started = true
+  window.addEventListener('message', handleContentMessage)
+  // One discovery/poll loop also handles YouTube SPA navigation and replaced players.
   setInterval(() => {
-    const videoId = new URL(window.location.href).searchParams.get('v') ?? ''
-    if (videoId && videoId !== lastVideoId) {
-      lastVideoId = videoId
-      // Player element may have changed after navigation — reinitialise
-      if (pollHandle !== null) {
-        clearInterval(pollHandle)
-        pollHandle = null
-      }
-      player = null
-      waitForPlayer()
-    }
-  }, 1_000)
-}
-
-// ─── Player discovery ─────────────────────────────────────────────────────────
-
-function waitForPlayer(maxAttempts = 30): void {
-  let attempts = 0
-
-  const interval = setInterval(() => {
-    const el = document.querySelector('#movie_player') as YTPlayer | null
-
-    if (el && typeof el.getCurrentTime === 'function') {
-      clearInterval(interval)
-      player = el
-      onPlayerReady(el)
+    const url = new URL(window.location.href)
+    const requestedId = url.pathname === '/watch' ? url.searchParams.get('v') : null
+    const next = document.querySelector('#movie_player') as YTPlayer | null
+    if (!requestedId || !next || typeof next.getVideoData !== 'function' ||
+        typeof next.getCurrentTime !== 'function' || typeof next.getPlayerState !== 'function') {
+      if (!requestedId) pendingRemote = null
+      if (player) post({ type: 'PLAYER_NOT_FOUND' })
+      reset()
       return
     }
-
-    if (++attempts >= maxAttempts) {
-      clearInterval(interval)
-      window.postMessage({ source: 'SYNCWATCH_PAGE', type: 'PLAYER_NOT_FOUND' }, '*')
-    }
-  }, 1_000)
-}
-
-// ─── Player ready callback ────────────────────────────────────────────────────
-
-function onPlayerReady(p: YTPlayer): void {
-  const videoId = p.getVideoData().video_id
-
-  window.postMessage(
-    { source: 'SYNCWATCH_PAGE', type: 'PLAYER_READY', videoId },
-    '*',
-  )
-
-  lastPlayerState = p.getPlayerState()
-  lastReportedTime = p.getCurrentTime()
-
-  startPolling(p)
-}
-
-// ─── State-change polling (500 ms) ───────────────────────────────────────────
-
-function startPolling(p: YTPlayer): void {
-  if (pollHandle !== null) clearInterval(pollHandle)
-
-  pollHandle = setInterval(() => {
-    if (isApplyingRemoteEvent) return
-
-    const state = p.getPlayerState()
-    const currentTime = p.getCurrentTime()
-
-    // Play / pause transitions
-    if (state !== lastPlayerState) {
-      if (state === YT_STATE.PLAYING) {
-        emitPlayback('play', currentTime)
-      } else if (state === YT_STATE.PAUSED) {
-        emitPlayback('pause', currentTime)
+    const actualId = next.getVideoData().video_id
+    if (actualId !== requestedId) return // Navigation hasn't finished loading the new video.
+    const now = Date.now()
+    const state = next.getPlayerState()
+    const time = next.getCurrentTime()
+    if (!Number.isFinite(time)) return
+    if (player !== next || videoId !== actualId) {
+      player = next
+      videoId = actualId
+      lastState = state
+      lastTime = time
+      lastPoll = now
+      post({ type: 'PLAYER_READY', videoId })
+      if (pendingRemote) {
+        const pending = pendingRemote
+        pendingRemote = null
+        applyPlayback(pending.action, pending.currentTime)
       }
-      lastPlayerState = state
+      return
     }
-
-    // Seek detection: large jump in current time while not buffering
-    if (
-      state !== YT_STATE.BUFFERING &&
-      Math.abs(currentTime - lastReportedTime) > 1.5
-    ) {
-      emitPlayback('seek', currentTime)
+    if (!inAd() && now >= suppressUntil) {
+      if (state !== lastState && (state === 1 || state === 2)) {
+        post({ type: 'PLAYBACK_EVENT', action: state === 1 ? 'play' : 'pause', currentTime: time, timestamp: now })
+      }
+      // Account for delayed/background timers instead of mistaking elapsed playback for a seek.
+      const elapsed = lastState === 1 ? (now - lastPoll) / 1000 : 0
+      if (state !== 3 && Math.abs(time - lastTime - elapsed) > 1.5) {
+        post({ type: 'PLAYBACK_EVENT', action: 'seek', currentTime: time, timestamp: now })
+      }
     }
-
-    lastReportedTime = currentTime
+    // Always refresh the baseline, including during remote changes and ads.
+    lastState = state
+    lastTime = time
+    lastPoll = now
   }, 500)
 }
 
-function emitPlayback(action: string, currentTime: number): void {
-  if (isApplyingRemoteEvent) return
-  window.postMessage(
-    {
-      source: 'SYNCWATCH_PAGE',
-      type: 'PLAYBACK_EVENT',
-      action,
-      currentTime,
-      timestamp: Date.now(),
-    },
-    '*',
-  )
-  lastReportedTime = currentTime
-}
-
-// ─── Apply remote event ───────────────────────────────────────────────────────
-
-function applyRemote(action: string, currentTime: number): void {
-  if (!player) return
-
-  isApplyingRemoteEvent = true
-
-  if (action === 'play') {
-    player.playVideo()
-  } else if (action === 'pause') {
-    player.pauseVideo()
-  } else if (action === 'seek' || action === 'sync_check') {
-    const diff = Math.abs(player.getCurrentTime() - currentTime)
-    if (action === 'seek' || diff > 0.5) {
-      player.seekTo(currentTime, true)
-    }
-  }
-
-  // Reset flag after the current event loop tick so our own poll doesn't fire
-  setTimeout(() => {
-    isApplyingRemoteEvent = false
-  }, 0)
-}
-
-// ─── Listen for messages from content script ─────────────────────────────────
-
-window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (!isContentMessage(event.data)) return
-
-  if (event.data.type === 'APPLY_PLAYBACK') {
-    applyRemote(event.data.action, event.data.currentTime)
+function handleContentMessage(event: MessageEvent): void {
+  if (event.source !== window || event.origin !== window.location.origin) return
+  const data = event.data
+  if (!data || data.source !== 'SYNCWATCH_CONTENT') return
+  if (data.type === 'GET_CURRENT_TIME') {
+    post({ type: 'CURRENT_TIME_RESPONSE', currentTime: player && !inAd() ? player.getCurrentTime() : null })
     return
   }
-
-  if (event.data.type === 'GET_CURRENT_TIME') {
-    const currentTime = player?.getCurrentTime() ?? 0
-    window.postMessage(
-      {
-        source: 'SYNCWATCH_PAGE',
-        type: 'CURRENT_TIME_RESPONSE',
-        currentTime,
-      },
-      '*',
-    )
+  if (data.type !== 'APPLY_PLAYBACK') return
+  const { action, currentTime } = data
+  if (!['play', 'pause', 'seek', 'sync_check'].includes(action) ||
+      typeof currentTime !== 'number' || !Number.isFinite(currentTime) || currentTime < 0) return
+  if (!player) {
+    if (new URL(window.location.href).pathname === '/watch') pendingRemote = { action, currentTime }
     return
   }
-})
-
-// ─── Type guards ──────────────────────────────────────────────────────────────
-
-type ApplyPlaybackMsg = {
-  source: 'SYNCWATCH_CONTENT'
-  type: 'APPLY_PLAYBACK'
-  action: string
-  currentTime: number
+  applyPlayback(action, currentTime)
 }
 
-type GetCurrentTimeMsg = {
-  source: 'SYNCWATCH_CONTENT'
-  type: 'GET_CURRENT_TIME'
-}
-
-type ContentMessage = ApplyPlaybackMsg | GetCurrentTimeMsg
-
-function isContentMessage(data: unknown): data is ContentMessage {
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as Record<string, unknown>)['source'] === 'SYNCWATCH_CONTENT'
-  )
+function applyPlayback(action: string, currentTime: number): void {
+  if (!player || inAd()) return
+  suppressUntil = Date.now() + 1500
+  if (action === 'seek' || Math.abs(player.getCurrentTime() - currentTime) > 0.5) {
+    player.seekTo(currentTime, true)
+  }
+  if (action === 'play') player.playVideo()
+  if (action === 'pause') player.pauseVideo()
+  lastState = player.getPlayerState()
+  lastTime = player.getCurrentTime()
+  lastPoll = Date.now()
 }
