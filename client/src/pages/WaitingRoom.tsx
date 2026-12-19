@@ -11,6 +11,7 @@ import ParticipantList from '../components/room/ParticipantList';
 import ControlPolicySelector from '../components/room/ControlPolicySelector';
 import { Copy, Check, AlertTriangle, Loader2, WifiOff, Lock, Link2, FileVideo, FolderOpen, ArrowLeft, Play, Ticket } from 'lucide-react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { readVideoFolder } from '../lib/localVideoFolder';
 import { useSoundEffects } from '../hooks/useSoundEffects';
 
 export default function WaitingRoom() {
@@ -187,6 +188,7 @@ export default function WaitingRoom() {
                 </div>
                 <span className="text-xl font-medium text-white mb-2">Verifying File...</span>
                 <span className="text-sm text-zinc-400">Checking your local video. No video is sent.</span>
+                <label className="lobby-folder mt-4">Choose a different video<input type="file" accept="video/*" onChange={onFileSelect} /></label>
               </div>
             ) : fileVerifyStatus === 'mismatch' ? (
               <div className="lobby-file-state lobby-file-error">
@@ -275,32 +277,10 @@ export default function WaitingRoom() {
                       try {
                         // @ts-ignore
                         const dirHandle = await window.showDirectoryPicker();
-                        const handles: any[] = [];
-                        // @ts-ignore
-                        for await (const entry of dirHandle.values()) {
-                          if (entry.kind === 'file') {
-                            const name = entry.name.toLowerCase();
-                            if (name.endsWith('.mp4') || name.endsWith('.mkv') || name.endsWith('.webm')) {
-                              handles.push(entry);
-                            }
-                          }
-                        }
-                        
-                        if (handles.length === 0) {
-                          setErrorToast("No video files found in the selected folder.");
-                          return;
-                        }
-                        
-                        // Sort alphabetically with natural sort (Episode 1 before Episode 2, not Episode 10)
-                        handles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-                        
-                        
-                        // Auto-load the first episode
-                        const firstFile = await handles[0].getFile();
-                        if (!current()) return;
-                        useRoomStore.getState().setDirectoryHandles(handles);
-                        void verifyFile(firstFile);
-                        
+                        const selected = await readVideoFolder(dirHandle, current);
+                        if (!selected) return;
+                        useRoomStore.getState().setDirectoryHandles(selected.handles);
+                        void verifyFile(selected.file);
                       } catch (err: any) {
                         if (current() && err.name !== 'AbortError') {
                            console.error('Folder selection failed:', err);

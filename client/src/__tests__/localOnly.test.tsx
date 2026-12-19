@@ -15,6 +15,7 @@ const { transport, handlers, identity } = vi.hoisted(() => {
 });
 vi.mock('socket.io-client', () => ({ io: () => transport }));
 vi.mock('../hooks/useSoundEffects', () => { const effects = { playMessageSound: vi.fn(), playJoinSound: vi.fn(), playLeaveSound: vi.fn() }; return { useSoundEffects: () => effects }; });
+vi.mock('../lib/probeLocalVideo', () => ({ probeLocalVideo: async () => {} }));
 vi.mock('../lib/localFileIdentity', () => ({ localFileIdentity: identity }));
 import { useFileVerify } from '../hooks/useFileVerify';
 import { useSocket } from '../hooks/useSocket';
@@ -51,7 +52,7 @@ describe('local-only selection', () => {
     identity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(B);
     const { result } = renderHook(useFileVerify);
     let first!: Promise<void>;
-    act(() => { first = result.current.verifyFile(fixture('a.mp4')); });
+    await act(async () => { first = result.current.verifyFile(fixture('a.mp4')); });
     const old = useRoomStore.getState().localFileUrl;
     await act(async () => result.current.verifyFile(fixture('b.mp4')));
     await act(async () => { finish(A); await first; });
@@ -64,7 +65,7 @@ describe('local-only selection', () => {
     identity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const { result } = renderHook(useFileVerify);
     let first!: Promise<void>;
-    act(() => { first = result.current.verifyFile(fixture('folder-episode.mp4')); });
+    await act(async () => { first = result.current.verifyFile(fixture('folder-episode.mp4')); });
     const old = useRoomStore.getState().localFileUrl;
     act(() => useRoomStore.getState().clearRoomState());
     await act(async () => { finish(A); await first; });
@@ -81,4 +82,21 @@ describe('local-only selection', () => {
     expect(useRoomStore.getState().playback?.isPlaying).toBe(false);
     expect(transport.emit.mock.calls.some(c => c[0] === EVENTS.FILE_VERIFIED || c[0] === EVENTS.SET_MAGNET_LINK)).toBe(false);
   });
+  it('re-submits the local identity on reconnect when server readiness was lost', async () => {
+    identity.mockResolvedValue(A);
+    const { result } = renderHook(useFileVerify);
+    const file = fixture('reconnect.mp4');
+    await act(async () => result.current.verifyFile(file));
+    transport.emit.mockClear();
+    renderHook(() => useSocket());
+    act(() => handlers.get(EVENTS.ROOM_STATE)?.({ id: 'room', magnetURI: null,
+      fileHash: A, fileSize: file.size, playback: { isPlaying: false },
+      participants: [{ id: 'host', role: 'host', status: 'disconnected', fileHash: null }], controllerIds: [] }));
+    expect(transport.emit).toHaveBeenCalledWith(EVENTS.FILE_VERIFIED, { hash: A, size: file.size, name: file.name });
+    act(() => handlers.get(EVENTS.FILE_MATCH)?.({ hash: B, size: file.size }));
+    expect(useRoomStore.getState().fileVerifyStatus).toBe('computing');
+    act(() => handlers.get(EVENTS.FILE_MATCH)?.({ hash: A, size: file.size }));
+    expect(useRoomStore.getState().fileVerifyStatus).toBe('verified');
+  });
+
 });

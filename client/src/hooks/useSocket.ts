@@ -150,8 +150,10 @@ export const useSocket = (navigate?: (to: string) => void) => {
     });
 
     const onParticipantUpdate = (participant: any) => {
+      const roomId = useRoomStore.getState().roomId;
       setTimeout(() => {
         const state = useRoomStore.getState();
+        if (!roomId || state.roomId !== roomId) return;
         const existing = state.participants.find(p => p.id === participant.id);
         
         if (participant.status === 'removed') {
@@ -195,9 +197,12 @@ export const useSocket = (navigate?: (to: string) => void) => {
          if (!hostFile || me?.fileHash !== state.fileHash || (state.role === 'viewer' && state.fileHash !== hostFile.hash && state.manualMatch !== hostFile.hash) || me?.status !== 'ready') {
            state.setVerifyStatus('computing');
            submitLocalFile();
+         } else {
+           state.setVerifyStatus('verified');
          }
        } else if (!state.localFileUrl) {
          state.setVerifyStatus('idle');
+         if (me?.status === 'ready' && !roomState.magnetURI) socket.emit(EVENTS.FILE_SELECTION_STARTED);
        }
     };
     socket.on(EVENTS.ROOM_STATE, onRoomState);
