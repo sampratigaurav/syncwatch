@@ -44,6 +44,7 @@ function commandAction(v: unknown): boolean {
     case 'clear-item': case 'play': case 'pause': return keys(v, ['type']);
     case 'seek': return keys(v, ['type', 'positionSeconds']) && nonnegative(v.positionSeconds);
     case 'set-rate': return keys(v, ['type', 'rate']) && rate(v.rate);
+    case 'transfer-host': return keys(v, ['type','participantId']) && id(v.participantId);
     case 'set-control-policy': return keys(v, ['type', 'policy', 'controllerIds']) && policy(v.policy) && uniqueIds(v.controllerIds) && (v.policy === 'selected' || v.controllerIds.length === 0);
     default: return false;
   }

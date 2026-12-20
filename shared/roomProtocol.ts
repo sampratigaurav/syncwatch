@@ -141,7 +141,8 @@ export type RoomCommandActionV2 =
   | { type: 'pause' }
   | { type: 'seek'; positionSeconds: number }
   | { type: 'set-rate'; rate: number }
-  | { type: 'set-control-policy'; policy: ControlPolicy; controllerIds: RoomParticipantId[] };
+  | { type: 'set-control-policy'; policy: ControlPolicy; controllerIds: RoomParticipantId[] }
+  | { type: 'transfer-host'; participantId: RoomParticipantId };
 
 export interface RoomCommandV2 extends RoomClientEnvelopeV2 {
   commandId: string;
