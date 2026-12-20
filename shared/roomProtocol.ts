@@ -140,7 +140,7 @@ export interface RoomCommandV2 extends RoomClientEnvelopeV2 {
 }
 export type RoomCommandResultV2 =
   | { status: 'accepted'; snapshotRevision: number; sourceRevision: number; timelineSequence: number }
-  | { status: 'rejected'; reason: 'invalid-command' | 'not-admitted' | 'forbidden' | 'stale-connection' | 'stale-room' | 'stale-source' | 'stale-timeline' | 'not-ready' | 'unsupported-source' | 'command-id-conflict'; snapshotRevision: number | null };
+  | { status: 'rejected'; reason: 'invalid-command' | 'not-admitted' | 'forbidden' | 'stale-connection' | 'stale-room' | 'stale-source' | 'stale-timeline' | 'not-ready' | 'unsupported-source' | 'command-id-conflict' | 'command-limit'; snapshotRevision: number | null };
 export type RoomCommandAckV2 = RoomScope & { commandId: string; result: RoomCommandResultV2 };
 
 /** A file identity is evidence of matching, not readiness or successful decoding. */
