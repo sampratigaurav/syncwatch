@@ -98,3 +98,6 @@ export interface ReactionPayload {
   senderNickname: string
   id: string
 }
+
+// Phase 1 contracts are additive. Keep legacy RoomState and PlaybackEvent unchanged.
+export * from './roomProtocol';

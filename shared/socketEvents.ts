@@ -51,3 +51,42 @@ export const EVENTS = {
   SEND_REACTION: 'send_reaction',
   REACTION_BROADCAST: 'reaction_broadcast',
 } as const;
+
+// Isolated v2 channels: never alias legacy playback events or attach both writers.
+export const ROOM_V2_EVENTS = {
+  JOIN: 'room:v2:join',
+  JOIN_RESULT: 'room:v2:join-result',
+  SNAPSHOT_REQUEST: 'room:v2:snapshot-request',
+  SNAPSHOT: 'room:v2:snapshot',
+  COMMAND: 'room:v2:command',
+  COMMAND_ACK: 'room:v2:command-ack',
+  SOURCE_REPORT: 'room:v2:source-report',
+  OBSERVATION: 'room:v2:observation',
+  CLOCK_PING: 'room:v2:clock-ping',
+  CLOCK_PONG: 'room:v2:clock-pong',
+} as const;
+
+export { ROOM_PROTOCOL_V2 } from './roomProtocol';
+
+import type {
+  RoomJoinV2, RoomJoinResultV2, RoomSnapshotV2, RoomSnapshotRequestV2,
+  RoomCommandV2, RoomCommandAckV2, SourceReportV2, RoomObservationV2,
+  RoomClockPingV2, RoomClockPongV2,
+} from './roomProtocol';
+
+// Socket.IO-compatible event maps for SW-09/SW-10. They do not register listeners.
+export interface RoomV2ClientEvents {
+  [ROOM_V2_EVENTS.JOIN]: (request: RoomJoinV2) => void;
+  [ROOM_V2_EVENTS.SNAPSHOT_REQUEST]: (request: RoomSnapshotRequestV2) => void;
+  [ROOM_V2_EVENTS.COMMAND]: (command: RoomCommandV2) => void;
+  [ROOM_V2_EVENTS.SOURCE_REPORT]: (report: SourceReportV2) => void;
+  [ROOM_V2_EVENTS.OBSERVATION]: (observation: RoomObservationV2) => void;
+  [ROOM_V2_EVENTS.CLOCK_PING]: (ping: RoomClockPingV2) => void;
+}
+
+export interface RoomV2ServerEvents {
+  [ROOM_V2_EVENTS.JOIN_RESULT]: (result: RoomJoinResultV2) => void;
+  [ROOM_V2_EVENTS.SNAPSHOT]: (snapshot: RoomSnapshotV2) => void;
+  [ROOM_V2_EVENTS.COMMAND_ACK]: (ack: RoomCommandAckV2) => void;
+  [ROOM_V2_EVENTS.CLOCK_PONG]: (pong: RoomClockPongV2) => void;
+}
