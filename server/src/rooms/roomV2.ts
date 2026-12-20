@@ -229,7 +229,15 @@ function decide(next: RoomRecordV2, binding: RoomBinding, command: RoomCommandV2
     next.autoResumeFrom===command.expectedTimelineSequence && s.timeline.sequence===command.expectedTimelineSequence+1;
   if (command.expectedTimelineSequence !== s.timeline.sequence && !racingManualPause) return 'stale-timeline';
   const host = binding.participantId === s.hostParticipantId;
-  if (!host && (a.type === 'set-control-policy' || !(s.controlPolicy === 'everyone' || (s.controlPolicy === 'selected' && s.controllerIds.includes(binding.participantId))))) return 'forbidden';
+  if (!host && (a.type === 'set-control-policy' || a.type === 'transfer-host' || !(s.controlPolicy === 'everyone' || (s.controlPolicy === 'selected' && s.controllerIds.includes(binding.participantId))))) return 'forbidden';
+  if (a.type === 'transfer-host') {
+    const target=s.participants.find(p=>p.participantId===a.participantId && p.connection==='connected');
+    if (!target || target.participantId===s.hostParticipantId) return 'invalid-command';
+    for (const p of s.participants) p.role=p.participantId===target.participantId ? 'host' : 'viewer';
+    s.hostParticipantId=target.participantId;
+    s.controlPolicy='host_only'; s.controllerIds=[];
+    return null;
+  }
   if (a.type === 'set-control-policy') {
     if (!a.controllerIds.every(id => s.participants.some(p => p.participantId === id))) return 'invalid-command';
     s.controlPolicy = a.policy; s.controllerIds = [...a.controllerIds]; return null;

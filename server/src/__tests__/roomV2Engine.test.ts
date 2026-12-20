@@ -345,3 +345,17 @@ redisTest('concurrent ready recovery and manual pause across Redis clients alway
     await Promise.all([one.quit(),two.quit()]);
   }
 },20000);
+
+test('explicit host handover preserves timeline and revokes old host control', () => {
+  let r=select(setup());
+  const host=binding(r,'host'),guest=binding(r,'guest');
+  expect(applyRoomCommand(r,guest,command(r,guest,{type:'transfer-host',participantId:'host'}),now,'x').result).toMatchObject({reason:'forbidden'});
+  const before=r.snapshot.timeline;
+  r=applyRoomCommand(r,host,command(r,host,{type:'transfer-host',participantId:'guest'}),now,'x').next!;
+  expect(r.snapshot.hostParticipantId).toBe('guest');
+  expect(r.snapshot.timeline).toEqual(before);
+  expect(r.snapshot.controlPolicy).toBe('host_only');
+  expect(isRoomSnapshotV2(r.snapshot)).toBe(true);
+  expect(applyRoomCommand(r,host,command(r,host,{type:'pause'}),now,'x').result).toMatchObject({reason:'forbidden'});
+  expect(applyRoomCommand(r,guest,command(r,guest,{type:'pause'}),now,'x').result).toMatchObject({status:'accepted'});
+});

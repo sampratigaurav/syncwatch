@@ -299,5 +299,9 @@ it('managed clock gates preparation until three correlated samples are available
     await Promise.resolve();await Promise.resolve();
     expect(adapter.prepare).toHaveBeenCalledWith(12);
     expect(controller.synchronizationStatus().status).toBe('healthy');
+    const pauses=adapter.pause.mock.calls.length;
+    now+=5000;controller.tick(); // Simulate browser suspension, without network reconnect.
+    expect(controller.synchronizationStatus().status).toBe('held');
+    expect(adapter.pause.mock.calls.length).toBeGreaterThan(pauses);
   } finally {controller.dispose();}
 });

@@ -48,6 +48,7 @@ export class RoomPlaybackController {
   private readonly monotonic:()=>number;
   private readonly managedClock:boolean;
   private sampler:ReturnType<typeof setInterval>|null=null;
+  private startingOperation:number|null=null;
   private startTimer:ReturnType<typeof setTimeout>|null=null;
   private lastPing=-Infinity;
   private lastSample=-Infinity;
@@ -88,6 +89,8 @@ export class RoomPlaybackController {
       this.publishObservation();
     }
   }
+
+  currentSnapshot(): Readonly<RoomSnapshotV2>|null { return this.snapshot; }
 
   observe(): PlayerReading | null { return this.adapter?.observe() ?? this.reading; }
 
@@ -270,7 +273,7 @@ export class RoomPlaybackController {
         adapter.pause(); this.publishObservation(); return;
       }
       const prepared = await adapter.prepare(target);
-      if (!current()) return;
+      if (!current() || !this.clockUsable()) return;
       if (prepared.status !== 'ok') { this.publishObservation(); return; }
       // Never advertise an unplayable target even if it was clamped to local duration.
       if (Math.abs(target-timelinePositionAt(s.timeline,this.serverNow(),s.item.durationSeconds))<=0.75) {
@@ -318,8 +321,10 @@ export class RoomPlaybackController {
     if (reading.seeking || reading.readyState<3 || Math.abs(reading.positionSeconds-target)>T.driftToleranceSeconds) {
       this.prepared=null; this.syncIssue='drift'; adapter.pause(); this.publishObservation(true); return;
     }
+    this.startingOperation=operation;
     const result=await adapter.play();
-    if (operation!==this.timelineOperation || adapter!==this.adapter) return;
+    if(this.startingOperation===operation)this.startingOperation=null;
+    if (operation!==this.timelineOperation || adapter!==this.adapter || !this.clockUsable()) return;
     if (result.status==='blocked') this.permission='blocked';
     else if (result.status!=='ok') this.permission='unknown';
     this.publishObservation();
@@ -331,6 +336,7 @@ export class RoomPlaybackController {
     this.controlConnected=false; this.awaitingSnapshot=true; this.recoveryRequest=null;
     this.clock.reset(); this.uncertaintySince=this.monotonic();
     this.cancelStart();
+    if(this.startingOperation!==null||this.authorizing){this.startingOperation=null;this.timelineOperation++;this.reconciling=false;this.authorizing=false;this.adapter?.pause();}
   }
   controlRestored() {
     if (this.controlConnected) return;

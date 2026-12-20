@@ -6,6 +6,7 @@ import { useSocket, socket } from '../hooks/useSocket';
 import { HtmlVideoAdapter } from '../lib/player/HtmlVideoAdapter';
 import { RoomPlaybackController } from '../lib/player/RoomPlaybackController';
 import { useVideoSync } from '../hooks/useVideoSync';
+import { useLegacyShadow } from '../hooks/useLegacyShadow';
 import { useDriftCorrection } from '../hooks/useDriftCorrection';
 import { useBingeWatcher } from '../hooks/useBingeWatcher';
 import { useNavigate } from 'react-router-dom';
@@ -70,6 +71,7 @@ export default function Room() {
   
   const { handlePlay, handlePause, handleSeeked, handleWaiting, handleCanPlay, handlePlaying } = useVideoSync(videoRef);
   useDriftCorrection(videoRef);
+  const shadow=useLegacyShadow(playbackController,roomId,localFileUrl);
   
   const { isCountingDown, countdown, nextEpisodeName, handleEnded, cancelCountdown } = useBingeWatcher();
 
@@ -208,6 +210,9 @@ export default function Room() {
       style={{ paddingBottom: keyboardHeight > 0 && !activeMobileTab ? undefined : 0 }} 
     >
       
+      {shadow&&role==='viewer'&&<div className="pointer-events-none absolute top-2 right-2 z-[65] rounded bg-black/80 px-3 py-2 text-xs text-zinc-200 font-mono">
+        Read-only shadow · {shadow.samples} samples<br/>p50 {shadow.p50?.toFixed(2)??'—'}s / p95 {shadow.p95?.toFixed(2)??'—'}s<br/>Legacy rate-adjusted {shadow.adjusted} · strict holds {shadow.wouldHold}
+      </div>}
       {connectionStatus === 'reconnecting' && (
         <div className="absolute top-0 left-0 right-0 z-[90] bg-black/80 backdrop-blur-lg border-b border-white/10 flex flex-col items-center justify-center py-3 shadow-2xl animate-in slide-in-from-top-full duration-300">
           <div className="flex items-center gap-3">

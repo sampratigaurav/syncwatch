@@ -13,6 +13,8 @@ import { MarketingLayout } from './components/layout/MarketingLayout'
 import { RoomLayout } from './components/layout/RoomLayout'
 import { AnimatePresence } from 'framer-motion'
 import { AuthSync } from './components/layout/AuthSync'
+import ExperimentalWatch, { ExperimentalLobby } from './pages/ExperimentalWatch'
+import { ROOM_V2_ENABLED, V2_ROOM_PATH } from './lib/roomV2/credentials'
 import { FriendsSidebar } from './components/room/FriendsSidebar'
 
 function App() {
@@ -53,6 +55,10 @@ function App() {
           <Route element={<RoomLayout />}>
             <Route path="/room/:roomId/waiting" element={<WaitingRoom />} />
             <Route path="/room/:roomId/watch" element={<Room />} />
+            {ROOM_V2_ENABLED && <>
+              <Route path={V2_ROOM_PATH} element={<ExperimentalLobby />} />
+              <Route path={V2_ROOM_PATH+'/:roomId'} element={<ExperimentalWatch />} />
+            </>}
           </Route>
           
         </Routes>
