@@ -2,7 +2,7 @@
 import { LOCAL_IDENTITY_ALGORITHM, ROOM_PROTOCOL_V2, ROOM_V2_LIMITS as L } from './roomProtocol';
 import type {
   LocalMediaIdentity, RoomClockPingV2, RoomCommandV2, RoomJoinV2,
-  RoomObservationV2, RoomSnapshotRequestV2, SourceReportV2, RoomSnapshotV2,
+  RoomObservationV2, RoomSnapshotRequestV2, RoomSnapshotResponseV2, SourceReportV2, RoomSnapshotV2,
   RoomCommandAckV2, RoomJoinResultV2, RoomClockPongV2,
 } from './roomProtocol';
 
@@ -71,13 +71,13 @@ function readiness(v: unknown, revision: unknown, sequence: unknown): boolean {
 const permission = (v: unknown) => oneOf(v, ['unknown', 'granted', 'blocked']);
 const observationKeys = ['state', 'positionSeconds', 'observedAtClientMs'] as const;
 function observedFields(v: RecordValue) {
-  return oneOf(v.state, ['idle', 'paused', 'playing', 'buffering', 'ended', 'error']) && nonnegative(v.positionSeconds) && nonnegative(v.observedAtClientMs);
+  return oneOf(v.state, ['idle', 'paused', 'playing', 'buffering', 'ended', 'error']) && nonnegative(v.positionSeconds) && nonnegative(v.observedAtClientMs) && (v.syncIssue === undefined || oneOf(v.syncIssue, ['drift', 'clock-uncertain']));
 }
 function observed(v: unknown) {
-  return object(v) && keys(v, observationKeys) && observedFields(v);
+  return object(v) && keys(v, observationKeys, ['syncIssue']) && observedFields(v);
 }
 function recordedObservation(v: unknown, revision: number, sequence: number) {
-  return object(v) && keys(v, [...observationKeys, 'sourceRevision', 'timelineSequence', 'observationSequence', 'receivedAtServerMs']) &&
+  return object(v) && keys(v, [...observationKeys, 'sourceRevision', 'timelineSequence', 'observationSequence', 'receivedAtServerMs'], ['syncIssue']) &&
     observedFields(v) && v.sourceRevision === revision && integer(v.timelineSequence) && v.timelineSequence <= sequence &&
     integer(v.observationSequence, 1) && integer(v.receivedAtServerMs);
 }
@@ -86,7 +86,7 @@ export function isRoomObservationV2(v: unknown): v is RoomObservationV2 {
     integer(v.observationSequence, 1) && integer(v.timelineSequence) && readiness(v.readyPosition, v.sourceRevision, v.timelineSequence) && permission(v.playPermission) && observed(v.playback);
 }
 export function isRoomSnapshotRequestV2(v: unknown): v is RoomSnapshotRequestV2 {
-  return object(v) && keys(v, sessionKeys) && session(v);
+  return object(v) && keys(v, sessionKeys, ['requestId']) && session(v) && (v.requestId === undefined || id(v.requestId));
 }
 export function isRoomClockPingV2(v: unknown): v is RoomClockPingV2 {
   return object(v) && keys(v, [...sessionKeys, 'pingId', 'sentAtClientMs']) && session(v) && id(v.pingId) && nonnegative(v.sentAtClientMs);
@@ -100,7 +100,7 @@ function item(v: unknown): boolean {
 function timeline(v: unknown): boolean {
   if (!object(v) || !keys(v, ['sequence', 'positionSeconds', 'rate', 'effectiveAtServerMs', 'state', 'hold']) || !integer(v.sequence) || !nonnegative(v.positionSeconds) || !rate(v.rate) || !integer(v.effectiveAtServerMs)) return false;
   if (v.state === 'playing' || v.state === 'paused') return v.hold === null;
-  return v.state === 'holding' && object(v.hold) && keys(v.hold, ['reason', 'waitingFor']) && oneOf(v.hold.reason, ['source-not-ready', 'buffering', 'autoplay-blocked', 'connection-lost', 'source-changing']) && uniqueIds(v.hold.waitingFor);
+  return v.state === 'holding' && object(v.hold) && keys(v.hold, ['reason', 'waitingFor']) && oneOf(v.hold.reason, ['source-not-ready', 'buffering', 'autoplay-blocked', 'connection-lost', 'source-changing', 'drift', 'clock-uncertain']) && uniqueIds(v.hold.waitingFor);
 }
 function participant(v: unknown, revision: number, sequence: number): boolean {
   if (!object(v) || !keys(v, ['participantId', 'nickname', 'role', 'connectionGeneration', 'connection', 'admission', 'sourceMatch', 'readyPosition', 'playPermission', 'observedPlayback'])) return false;
@@ -138,4 +138,8 @@ export function isRoomJoinResultV2(v: unknown): v is RoomJoinResultV2 {
   if (!object(v) || v.protocolVersion !== ROOM_PROTOCOL_V2 || !id(v.requestId)) return false;
   if (v.status === 'rejected') return keys(v, ['protocolVersion', 'requestId', 'status', 'reason']) && oneOf(v.reason, ['room-not-found', 'wrong-pin', 'pin-required', 'room-full', 'incompatible-protocol', 'invalid-resume-token', 'invalid-request']);
   return v.status === 'admitted' && keys(v, ['protocolVersion', 'requestId', 'status', 'participantId', 'connectionGeneration', 'resumeToken', 'snapshot']) && id(v.participantId) && integer(v.connectionGeneration, 1) && token(v.resumeToken) && isRoomSnapshotV2(v.snapshot) && v.snapshot.participants.some(p => p.participantId === v.participantId && p.connectionGeneration === v.connectionGeneration && p.connection === 'connected');
+}
+
+export function isRoomSnapshotResponseV2(v: unknown): v is RoomSnapshotResponseV2 {
+  return object(v) && keys(v, ['protocolVersion','requestId','snapshot']) && v.protocolVersion === ROOM_PROTOCOL_V2 && id(v.requestId) && isRoomSnapshotV2(v.snapshot);
 }

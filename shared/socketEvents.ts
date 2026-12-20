@@ -57,6 +57,7 @@ export const ROOM_V2_EVENTS = {
   JOIN: 'room:v2:join',
   JOIN_RESULT: 'room:v2:join-result',
   SNAPSHOT_REQUEST: 'room:v2:snapshot-request',
+  SNAPSHOT_RESPONSE: 'room:v2:snapshot-response',
   SNAPSHOT: 'room:v2:snapshot',
   COMMAND: 'room:v2:command',
   COMMAND_ACK: 'room:v2:command-ack',
@@ -69,7 +70,7 @@ export const ROOM_V2_EVENTS = {
 export { ROOM_PROTOCOL_V2 } from './roomProtocol';
 
 import type {
-  RoomJoinV2, RoomJoinResultV2, RoomSnapshotV2, RoomSnapshotRequestV2,
+  RoomJoinV2, RoomJoinResultV2, RoomSnapshotV2, RoomSnapshotRequestV2, RoomSnapshotResponseV2,
   RoomCommandV2, RoomCommandAckV2, SourceReportV2, RoomObservationV2,
   RoomClockPingV2, RoomClockPongV2,
 } from './roomProtocol';
@@ -86,6 +87,7 @@ export interface RoomV2ClientEvents {
 
 export interface RoomV2ServerEvents {
   [ROOM_V2_EVENTS.JOIN_RESULT]: (result: RoomJoinResultV2) => void;
+  [ROOM_V2_EVENTS.SNAPSHOT_RESPONSE]: (response: RoomSnapshotResponseV2) => void;
   [ROOM_V2_EVENTS.SNAPSHOT]: (snapshot: RoomSnapshotV2) => void;
   [ROOM_V2_EVENTS.COMMAND_ACK]: (ack: RoomCommandAckV2) => void;
   [ROOM_V2_EVENTS.CLOCK_PONG]: (pong: RoomClockPongV2) => void;

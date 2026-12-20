@@ -1,5 +1,6 @@
 # SW-10 — Player boundary and room-owned controller
 
+> Historical SW-09/SW-10 implementation notes. Timing and recovery behavior is superseded by [SW-11](PHASE-1-SYNC.md); the production cutover remains disabled.
 ## Scope and rollout
 
 The existing Room owns a single `RoomPlaybackController`, and attaches/detaches an HTML-video adapter through its stable video ref. Replacing or removing the video disposes only the adapter, not the room, chat or voice components. Production still uses `useVideoSync` and `useDriftCorrection` as before. The controller is attached in **observe-only** mode: it neither writes the element nor emits network messages. This deliberately avoids two competing playback writers. No v2 route, server flag, public UI, or release version changes are made in SW-10.

@@ -8,7 +8,7 @@ import {
 import type { RoomJoinResultV2, RoomCommandResultV2 } from '../../../shared/roomProtocol';
 import {
   createRoomRecord, makePinVerifier, opaqueId, newToken, joinRoom, authorize, disconnectRoom,
-  applyRoomCommand, applySourceReport, applyObservation, type RoomBinding, type RoomRecordV2,
+  applyRoomCommand, applySourceReport, applyObservation, applyRoomRecoveryTick, type RoomBinding, type RoomRecordV2,
 } from '../rooms/roomV2';
 import type { RoomV2Store } from '../rooms/roomV2Store';
 
@@ -61,6 +61,19 @@ export function setupRoomV2Handlers(io: Server, store: RoomV2Store, allowedOrigi
       pending++;
       chain = chain.then(fn).catch(() => { socket.disconnect(); }).finally(() => { pending--; });
     };
+    // A watchdog is scoped to an admitted socket. Multiple server nodes may
+    // tick the same room; only the winning Redis CAS advances its timeline.
+    const watchdog = setInterval(() => {
+      if (!binding || pending || !socket.connected) return;
+      enqueue(async () => {
+        const actor = binding;
+        if (!actor) return;
+        const outcome = await store.mutate(actor.roomId, r =>
+          authorize(r, actor, {protocolVersion:2,...actor}) ? {result:false} : applyRoomRecoveryTick(r, Date.now()));
+        if (outcome?.broadcast && outcome.next) broadcast(outcome.next);
+      }, true);
+    }, 1500);
+    watchdog.unref();
     socket.on(E.JOIN, (payload: unknown) => {
       if (joining || binding) return;
       if (!isRoomJoinV2(payload)) {
@@ -116,7 +129,10 @@ export function setupRoomV2Handlers(io: Server, store: RoomV2Store, allowedOrigi
     socket.on(E.SNAPSHOT_REQUEST, (payload: unknown) => enqueue(async () => {
       if (!binding || !isRoomSnapshotRequestV2(payload)) return;
       const record = await store.read(binding.roomId);
-      if (record && !authorize(record, binding, payload)) socket.emit(E.SNAPSHOT, record.snapshot);
+      if (record && !authorize(record, binding, payload)) {
+        if (payload.requestId) socket.emit(E.SNAPSHOT_RESPONSE,{protocolVersion:2,requestId:payload.requestId,snapshot:record.snapshot});
+        else socket.emit(E.SNAPSHOT,record.snapshot);
+      }
     }));
     socket.on(E.CLOCK_PING, (payload: unknown) => {
       const receivedAtServerMs = Date.now();
@@ -126,11 +142,14 @@ export function setupRoomV2Handlers(io: Server, store: RoomV2Store, allowedOrigi
         if (record && !authorize(record, binding, payload)) socket.emit(E.CLOCK_PONG, {...payload, receivedAtServerMs, sentAtServerMs: Math.max(receivedAtServerMs, Date.now())});
       });
     });
-    socket.on('disconnect', () => enqueue(async () => {
+    socket.on('disconnect', () => {
+      clearInterval(watchdog);
+      enqueue(async () => {
       if (!binding) return;
       const actor = binding;
       const outcome = await store.mutate(actor.roomId, r => disconnectRoom(r, actor, Date.now()));
       if (outcome?.broadcast && outcome.next) broadcast(outcome.next);
-    }, true));
+      }, true);
+    });
   });
 }

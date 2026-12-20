@@ -10,6 +10,14 @@ export const ROOM_V2_LIMITS = {
 
 /** Stable, server-issued identity, scoped to a room instance; never socket.id. */
 export type RoomParticipantId = string;
+export const ROOM_SYNC_TIMING = {
+  startLeadMs: 1500,
+  observationIntervalMs: 1000,
+  observationExpiryMs: 6000,
+  startGraceMs: 1500,
+  controlGraceMs: 3000,
+  driftToleranceSeconds: 0.75,
+} as const;
 export type RoomScope = {
   protocolVersion: typeof ROOM_PROTOCOL_V2;
   roomId: string;
@@ -35,7 +43,7 @@ export interface LocalRoomItem {
 // contracts exist. A local file must not be interpreted as a URL or transfer.
 export type RoomItem = LocalRoomItem;
 
-export type HoldReason = 'source-not-ready' | 'buffering' | 'autoplay-blocked' | 'connection-lost' | 'source-changing';
+export type HoldReason = 'source-not-ready' | 'buffering' | 'autoplay-blocked' | 'connection-lost' | 'source-changing' | 'drift' | 'clock-uncertain';
 export interface RoomHold {
   reason: HoldReason;
   waitingFor: RoomParticipantId[];
@@ -69,6 +77,8 @@ export interface PlaybackObservation {
   positionSeconds: number;
   /** Client monotonic time (performance.now); never compared directly to epoch time. */
   observedAtClientMs: number;
+  /** A local synchronization decision, separate from the actual media state. */
+  syncIssue?: 'drift' | 'clock-uncertain';
 }
 
 /** Server receipt metadata for observations, scoped to the current connection and source. */
@@ -163,6 +173,13 @@ export interface RoomObservationV2 extends RoomClientEnvelopeV2 {
 
 export interface RoomSnapshotRequestV2 extends RoomScope {
   connectionGeneration: number;
+  /** SW-11 recovery probes correlate a private response; older probes omit it. */
+  requestId?: string;
+}
+export interface RoomSnapshotResponseV2 {
+  protocolVersion: typeof ROOM_PROTOCOL_V2;
+  requestId: string;
+  snapshot: RoomSnapshotV2;
 }
 export interface RoomClockPingV2 extends RoomSnapshotRequestV2 {
   pingId: string;
