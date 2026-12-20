@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HtmlVideoAdapter } from '../lib/player/HtmlVideoAdapter';
 import { RoomPlaybackController } from '../lib/player/RoomPlaybackController';
 import type { PlayerAdapter, PlayerReading, PlayerResult } from '../lib/player/PlayerAdapter';
-import { LOCAL_IDENTITY_ALGORITHM, type RoomSnapshotV2, type RoomObservationV2, type SourceReportV2 } from '../../../shared/roomProtocol';
+import { LOCAL_IDENTITY_ALGORITHM, type RoomSnapshotV2, type RoomObservationV2, type SourceReportV2, type RoomSnapshotRequestV2, type RoomClockPingV2 } from '../../../shared/roomProtocol';
 import { isRoomObservationV2, isSourceReportV2 } from '../../../shared/roomProtocolValidation';
 
 function videoFixture() {
@@ -45,14 +45,14 @@ function snapshot():RoomSnapshotV2 {
     timeline:{state:'paused',hold:null,sequence:1,positionSeconds:12,rate:1,effectiveAtServerMs:1000},controlPolicy:'host_only',controllerIds:[],hostParticipantId:'host',
     participants:[{participantId:'host',nickname:'Host',role:'host',connectionGeneration:2,connection:'connected',admission:'admitted',sourceMatch:{status:'unselected',sourceRevision:1},readyPosition:{status:'not-ready'},playPermission:'unknown',observedPlayback:null}]};
 }
-function fixture(digest = identity.digest) {
-  const reports:SourceReportV2[] = [], observations:RoomObservationV2[] = [];
+function fixture(digest = identity.digest, serverNow=()=>1000, monotonic=()=>performance.now()) {
+  const reports:SourceReportV2[] = [], observations:RoomObservationV2[] = [], requests:RoomSnapshotRequestV2[]=[];
   const {adapter,reading,emit} = fakeAdapter();
-  const controller = new RoomPlaybackController({transport:{sourceReport:r=>reports.push(r),observation:o=>observations.push(o)},serverNow:()=>1000,hashFile:async()=>digest});
+  const controller = new RoomPlaybackController({transport:{sourceReport:r=>reports.push(r),observation:o=>observations.push(o),snapshotRequest:r=>requests.push(r)},serverNow,monotonic,hashFile:async()=>digest});
   controller.attach(adapter);
   const s = snapshot(); expect(controller.admit(admission,s)).toBe(true);
   const match = (status:RoomSnapshotV2['participants'][number]['sourceMatch']['status'], revision = 3):RoomSnapshotV2 => ({...s,snapshotRevision:revision,participants:[{...s.participants[0],sourceMatch:{sourceRevision:1,status}}]});
-  return {controller,adapter,reading,emit,reports,observations,s,match};
+  return {controller,adapter,reading,emit,reports,observations,requests,s,match};
 }
 
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
@@ -209,4 +209,95 @@ describe('room-owned playback controller',()=>{
     expect(observations.at(-1)).toMatchObject({readyPosition:{status:'not-ready'},playback:{state:'buffering'}});
     controller.dispose();
   });
+});
+
+describe('SW-11 coordinated playback',()=>{
+  it('starts on the future anchor, and a newer pause cancels a pending start',async()=>{
+    vi.useFakeTimers();let time=1000;
+    const {controller,adapter,s,match}=fixture(identity.digest,()=>time,()=>time);
+    await controller.loadLocal(new Blob(['abc']));await controller.acceptSnapshot(match('exact'));await controller.authorizePlayback();
+    const future={...match('exact',4),timeline:{...s.timeline,state:'playing' as const,sequence:2,effectiveAtServerMs:2500}};
+    await controller.acceptSnapshot(future);
+    expect(adapter.play).toHaveBeenCalledTimes(1);
+    time=2499;await vi.advanceTimersByTimeAsync(1499);
+    expect(adapter.play).toHaveBeenCalledTimes(1);
+    time=2500;await vi.advanceTimersByTimeAsync(1);
+    expect(adapter.play).toHaveBeenCalledTimes(2);
+    await controller.acceptSnapshot({...future,snapshotRevision:5,timeline:{...s.timeline,sequence:3}});
+    await controller.acceptSnapshot({...future,snapshotRevision:6,timeline:{...future.timeline,sequence:4,effectiveAtServerMs:4000}});
+    await controller.acceptSnapshot({...future,snapshotRevision:7,timeline:{...s.timeline,sequence:5}});
+    time=5000;await vi.advanceTimersByTimeAsync(2500);
+    expect(adapter.play).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+  it('detects sustained drift at 1x and reports realignment without changing speed',async()=>{
+    let time=1000;
+    const {controller,adapter,reading,s,match,observations}=fixture(identity.digest,()=>time,()=>time);
+    await controller.loadLocal(new Blob(['abc']));await controller.acceptSnapshot(match('exact'));await controller.authorizePlayback();
+    await controller.acceptSnapshot({...match('exact',4),timeline:{...s.timeline,state:'playing',sequence:2}});
+    time=3000;reading.positionSeconds=12;controller.tick();
+    expect(observations.at(-1)?.playback.syncIssue).toBeUndefined();
+    time=4000;controller.tick();
+    expect(observations.at(-1)?.playback.syncIssue).toBe('drift');
+    expect(adapter.setRate.mock.calls.every(([rate])=>rate===1)).toBe(true);
+    controller.dispose();
+  });
+  it('holds after control loss grace and requires a correlated current snapshot before reapplying',async()=>{
+    let time=1000;
+    const {controller,adapter,s,match,requests}=fixture(identity.digest,()=>time,()=>time);
+    await controller.loadLocal(new Blob(['abc']));await controller.acceptSnapshot(match('exact'));await controller.authorizePlayback();
+    const playing={...match('exact',4),timeline:{...s.timeline,state:'playing' as const,sequence:2}};
+    await controller.acceptSnapshot(playing);
+    const count=adapter.pause.mock.calls.length;
+    controller.controlLost();time=3999;controller.tick();
+    expect(controller.synchronizationStatus().status).toBe('uncertain');
+    expect(adapter.pause.mock.calls.length).toBe(count);
+    time=4000;controller.tick();
+    expect(controller.synchronizationStatus().status).toBe('held');
+    expect(adapter.pause.mock.calls.length).toBeGreaterThan(count);
+    controller.controlRestored();
+    expect(requests).toHaveLength(1);
+    const paused={...playing,snapshotRevision:5,timeline:{...s.timeline,sequence:3}};
+    await controller.acceptSnapshot(paused); // broadcast may update state but cannot clear recovery.
+    expect(controller.synchronizationStatus().status).toBe('held');
+    expect(await controller.acceptSnapshotResponse({protocolVersion:2,requestId:'wrong',snapshot:paused})).toBe(false);
+    expect(await controller.acceptSnapshotResponse({protocolVersion:2,requestId:requests[0].requestId,snapshot:paused})).toBe(true);
+    expect(controller.synchronizationStatus().status).toBe('healthy');
+    expect(adapter.play).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+  it('retains a locally verified source on a higher-generation rejoin, but re-reports evidence',async()=>{
+    const {controller,adapter,s,match,reports}=fixture();
+    await controller.loadLocal(new Blob(['abc']));await controller.acceptSnapshot(match('exact'));await controller.authorizePlayback();
+    const reconnect={...s,snapshotRevision:4,participants:[{...s.participants[0],connectionGeneration:3}]};
+    expect(controller.admit({...admission,connectionGeneration:3},reconnect)).toBe(true);
+    expect(adapter.load).toHaveBeenCalledOnce();
+    expect(reports.at(-1)).toMatchObject({type:'local-identity',connectionGeneration:3,reportSequence:1});
+    controller.dispose();
+  });
+});
+
+it('managed clock gates preparation until three correlated samples are available',async()=>{
+  vi.useFakeTimers();
+  let now=100;
+  const {adapter}=fakeAdapter(),pings:RoomClockPingV2[]=[];
+  const controller=new RoomPlaybackController({transport:{sourceReport:()=>{},observation:()=>{},clockPing:p=>pings.push(p)},monotonic:()=>now,hashFile:async()=>identity.digest});
+  try {
+    controller.attach(adapter);
+    const s=snapshot();
+    controller.admit(admission,s);
+    await controller.loadLocal(new Blob(['abc']));
+    await controller.acceptSnapshot({...s,snapshotRevision:3,participants:[{...s.participants[0],sourceMatch:{sourceRevision:1,status:'exact'}}]});
+    expect(adapter.prepare).not.toHaveBeenCalled();
+    const offset=100000;
+    for(let i=0;i<3;i++){
+      const ping=pings.at(-1)!;
+      now=ping.sentAtClientMs+40;
+      expect(controller.acceptClockPong({...ping,receivedAtServerMs:offset+ping.sentAtClientMs+20,sentAtServerMs:offset+ping.sentAtClientMs+20})).toBe(true);
+      if(i<2) {now=ping.sentAtClientMs+1000;controller.tick();expect(adapter.prepare).not.toHaveBeenCalled();}
+    }
+    await Promise.resolve();await Promise.resolve();
+    expect(adapter.prepare).toHaveBeenCalledWith(12);
+    expect(controller.synchronizationStatus().status).toBe('healthy');
+  } finally {controller.dispose();}
 });

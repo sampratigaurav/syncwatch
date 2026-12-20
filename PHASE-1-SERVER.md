@@ -1,5 +1,6 @@
 # SW-09 — Authoritative v2 server
 
+> Historical SW-09/SW-10 implementation notes. Timing and recovery behavior is superseded by [SW-11](PHASE-1-SYNC.md); the production cutover remains disabled.
 ## Rollout and transport
 
 V1 remains the default and its room manager, keyspace, chat, presence and socket handlers are unchanged. SW-09 uses a separate server engine and explicit `/room-v2` Socket.IO namespace. The server only registers that namespace and `POST /api/v2/rooms` when `SYNCWATCH_ROOM_V2_ENABLED=true` **and** its Redis adapter starts successfully. Do not enable the flag in production yet: SW-10 through SW-12 and the Phase 0 physical-device gate remain.

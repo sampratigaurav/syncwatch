@@ -1,7 +1,7 @@
 import { createClient } from 'redis';
-import { LOCAL_IDENTITY_ALGORITHM, type RoomCommandV2, type RoomCommandActionV2, type RoomJoinV2, type SourceReportV2, type RoomObservationV2 } from '../../../shared/roomProtocol';
+import { LOCAL_IDENTITY_ALGORITHM, ROOM_SYNC_TIMING as T, type RoomCommandV2, type RoomCommandActionV2, type RoomJoinV2, type SourceReportV2, type RoomObservationV2 } from '../../../shared/roomProtocol';
 import { isRoomSnapshotV2, isRoomJoinResultV2 } from '../../../shared/roomProtocolValidation';
-import { createRoomRecord, makePinVerifier, joinRoom, applyRoomCommand, applySourceReport, applyObservation, disconnectRoom, authorize, opaqueId, newToken, type RoomRecordV2, type RoomBinding } from '../rooms/roomV2';
+import { createRoomRecord, makePinVerifier, joinRoom, applyRoomCommand, applySourceReport, applyObservation, applyRoomRecoveryTick, disconnectRoom, authorize, opaqueId, newToken, type RoomRecordV2, type RoomBinding } from '../rooms/roomV2';
 import { RedisRoomV2Store } from '../rooms/roomV2Store';
 
 const now = Date.now();
@@ -83,16 +83,19 @@ test('matching does not imply readiness; confirmation, watermarks, play gate and
   const confirm: SourceReportV2 = {...envelope(r,guest), type:'confirm-same-edit', identity:otherIdentity, confirmedHostIdentity:identity, durationSeconds:100, reportSequence:2};
   r = applySourceReport(r,guest,confirm).next!;
   expect(r.snapshot.participants[1].sourceMatch.status).toBe('confirmed');
-  expect(applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').result).toMatchObject({reason:'not-ready'});
+  r = applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').next!;
+  expect(r.snapshot.timeline.state).toBe('holding');
   const beforeSequence = r.snapshot.timeline.sequence;
   r = applyObservation(r,host,observe(r,host),now).next!;
-  r = applyObservation(r,guest,observe(r,guest),now).next!;
   expect(r.snapshot.timeline.sequence).toBe(beforeSequence);
-  expect(applyObservation(r,guest,observe(r,guest),now).next).toBeUndefined();
-  r = applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').next!;
+  expect(r.snapshot.timeline.hold?.waitingFor).toEqual(['guest']);
+  r = applyObservation(r,guest,observe(r,guest),now).next!;
   expect(r.snapshot.timeline.state).toBe('playing');
+  expect(r.snapshot.timeline.effectiveAtServerMs).toBe(now+T.startLeadMs);
+  expect(r.snapshot.timeline.sequence).toBe(beforeSequence+1);
+  expect(applyObservation(r,guest,observe(r,guest),now).next).toBeUndefined();
   expect(r.snapshot.participants.every(p=>p.readyPosition.status==='not-ready')).toBe(true);
-  r = disconnectRoom(r,guest,now+2000).next!;
+  r = disconnectRoom(r,guest,now+T.startLeadMs+2000).next!;
   expect(r.snapshot.timeline).toMatchObject({state:'holding',positionSeconds:2,hold:{reason:'connection-lost'}});
   expect(r.snapshot.hostParticipantId).toBe('host');
   expect(isRoomSnapshotV2(r.snapshot)).toBe(true);
@@ -222,11 +225,123 @@ redisTest('v2 namespace isolates unauthorized clients and routes private join re
     host.emit(E.COMMAND,c);
     expect((await ack).result).toMatchObject({status:'accepted'});
     expect((await snapshot).item?.title).toBe('Clip');
+    const scope={protocolVersion:2,roomId,roomEpoch:actor.roomEpoch,connectionGeneration:actor.connectionGeneration};
+    const pong=once<import('../../../shared/roomProtocol').RoomClockPongV2>(host,E.CLOCK_PONG);
+    host.emit(E.CLOCK_PING,{...scope,pingId:'clock-test',sentAtClientMs:12});
+    expect(await pong).toMatchObject({pingId:'clock-test',sentAtClientMs:12});
+    const response=once<import('../../../shared/roomProtocol').RoomSnapshotResponseV2>(host,E.SNAPSHOT_RESPONSE);
+    host.emit(E.SNAPSHOT_REQUEST,{...scope,requestId:'recovery-test'});
+    expect(await response).toMatchObject({requestId:'recovery-test',snapshot:{sourceRevision:1}});
     expect(leaks).toBe(0);
   } finally {
     sockets.forEach(s=>s.disconnect());
     await new Promise<void>(resolve=>io.close(()=>resolve()));
     await redis.del(prefix+'room:'+roomId);
     await redis.quit();
+  }
+},20000);
+
+function playingRoom(roomId?:string) {
+  let r=select(setup(roomId));
+  const host=binding(r,'host'),guest=binding(r,'guest');
+  r=applySourceReport(r,host,report(r,host),now).next!;
+  r=applySourceReport(r,guest,report(r,guest),now).next!;
+  r=applyObservation(r,host,observe(r,host),now).next!;
+  r=applyObservation(r,guest,observe(r,guest),now).next!;
+  r=applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').next!;
+  return {r,host,guest};
+}
+
+test('buffering and drift hold at canonical position, reprepare both, schedule a single recovery',()=>{
+  let {r,host,guest}=playingRoom();
+  const at=now+T.startLeadMs+2000;
+  const waiting={...observe(r,guest,2),readyPosition:{status:'not-ready' as const},playback:{state:'buffering' as const,positionSeconds:1,observedAtClientMs:200}};
+  r=applyObservation(r,guest,waiting,at).next!;
+  expect(r.snapshot.timeline).toMatchObject({state:'holding',positionSeconds:2,hold:{reason:'buffering'}});
+  const held=r.snapshot.timeline.sequence;
+  r=applyObservation(r,host,observe(r,host,2),at+10).next!;
+  expect(r.snapshot.timeline.sequence).toBe(held);
+  r=applyObservation(r,guest,observe(r,guest,3),at+20).next!;
+  expect(r.snapshot.timeline).toMatchObject({state:'playing',sequence:held+1,effectiveAtServerMs:at+20+T.startLeadMs,positionSeconds:2,rate:1});
+  expect(applyRoomRecoveryTick(r,at+20).next).toBeUndefined();
+  const drift={...observe(r,guest,4),readyPosition:{status:'not-ready' as const},playback:{state:'paused' as const,positionSeconds:2,observedAtClientMs:300,syncIssue:'drift' as const}};
+  r=applyObservation(r,guest,drift,at+20+T.startLeadMs+1000).next!;
+  expect(r.snapshot.timeline.hold?.reason).toBe('drift');
+  expect(isRoomSnapshotV2(r.snapshot)).toBe(true);
+});
+
+test('playing seek enters a hold; manual pause cancels automatic resume and stale observation',()=>{
+  let {r,host,guest}=playingRoom();
+  const at=now+T.startLeadMs+100;
+  r=applyRoomCommand(r,host,command(r,host,{type:'seek',positionSeconds:42}),at,'x').next!;
+  expect(r.snapshot.timeline).toMatchObject({state:'holding',positionSeconds:42});
+  const stale=observe(r,guest,2);
+  r=applyRoomCommand(r,host,command(r,host,{type:'pause'}),at+1,'x').next!;
+  expect(applyObservation(r,guest,stale,at+2).next).toBeUndefined();
+  r=applyObservation(r,host,observe(r,host,2),at+3).next!;
+  r=applyObservation(r,guest,observe(r,guest,2),at+4).next!;
+  expect(r.snapshot.timeline.state).toBe('paused');
+  expect(applyRoomRecoveryTick(r,at+10).next).toBeUndefined();
+});
+
+test('watchdog holds on missing observations and never advances after room end',()=>{
+  const {r}=playingRoom();
+  expect(applyRoomRecoveryTick(r,now+T.startLeadMs+T.observationExpiryMs-1).next).toBeUndefined();
+  const held=applyRoomRecoveryTick(r,now+T.startLeadMs+T.observationExpiryMs).next!;
+  expect(held.snapshot.timeline).toMatchObject({state:'holding',hold:{reason:'connection-lost'}});
+  const ended=applyRoomRecoveryTick(r,now+T.startLeadMs+100000).next!;
+  expect(ended.snapshot.timeline).toMatchObject({state:'paused',positionSeconds:100});
+  expect(applyRoomRecoveryTick(ended,now+200000).next).toBeUndefined();
+});
+
+test('stale readiness cannot schedule immediate play; ready on the new hold advances once',()=>{
+  let {r,host,guest}=playingRoom();
+  r=applyRoomCommand(r,host,command(r,host,{type:'pause'}),now,'x').next!;
+  r=applyObservation(r,host,observe(r,host,2),now).next!;
+  r=applyObservation(r,guest,observe(r,guest,2),now).next!;
+  r=applyRoomCommand(r,host,command(r,host,{type:'play'}),now+T.observationExpiryMs+1,'x').next!;
+  expect(r.snapshot.timeline.state).toBe('holding');
+  expect(r.snapshot.timeline.hold?.waitingFor).toEqual(['host','guest']);
+});
+
+test('manual pause racing the automatic resume wins even if the resume committed first',()=>{
+  let {r,host,guest}=playingRoom();
+  const at=now+T.startLeadMs+100;
+  r=applyRoomCommand(r,host,command(r,host,{type:'seek',positionSeconds:42}),at,'x').next!;
+  const pause=command(r,host,{type:'pause'});
+  r=applyObservation(r,host,observe(r,host,2),at+1).next!;
+  r=applyObservation(r,guest,observe(r,guest,2),at+2).next!;
+  expect(r.snapshot.timeline.state).toBe('playing');
+  const stopped=applyRoomCommand(r,host,pause,at+3,'x');
+  expect(stopped.result).toMatchObject({status:'accepted'});
+  expect(stopped.next?.snapshot.timeline.state).toBe('paused');
+  expect(applyRoomRecoveryTick(stopped.next!,at+10000).next).toBeUndefined();
+  expect(applyRoomCommand(stopped.next!,host,{...pause,commandId:'new-old-pause'},at+4,'x').result).toMatchObject({reason:'stale-timeline'});
+});
+
+redisTest('concurrent ready recovery and manual pause across Redis clients always end paused',async()=>{
+  const one=createClient({url:process.env.TEST_REDIS_URL}),two=one.duplicate();
+  one.on('error',()=>{});two.on('error',()=>{});
+  await Promise.all([one.connect(),two.connect()]);
+  const prefix='sw11-race:'+opaqueId()+':',roomId='v2-'+opaqueId();
+  const a=new RedisRoomV2Store(one,prefix),b=new RedisRoomV2Store(two,prefix);
+  try {
+    let {r,host,guest}=playingRoom(roomId);
+    const at=now+T.startLeadMs+100;
+    r=applyRoomCommand(r,host,command(r,host,{type:'seek',positionSeconds:42}),at,'x').next!;
+    r=applyObservation(r,host,observe(r,host,2),at+1).next!;
+    const pause=command(r,host,{type:'pause'}),ready=observe(r,guest,2);
+    expect(await a.create(r)).toBe(true);
+    const [,stopped]=await Promise.all([
+      a.mutate(roomId,rec=>applyObservation(rec,guest,ready,at+2)),
+      b.mutate(roomId,rec=>applyRoomCommand(rec,host,pause,at+3,'x')),
+    ]);
+    expect(stopped?.result).toMatchObject({status:'accepted'});
+    const current=await b.read(roomId);
+    expect(current?.snapshot.timeline).toMatchObject({state:'paused',positionSeconds:42});
+    expect(applyRoomRecoveryTick(current!,at+10000).next).toBeUndefined();
+  } finally {
+    await one.del(prefix+'room:'+roomId);
+    await Promise.all([one.quit(),two.quit()]);
   }
 },20000);
