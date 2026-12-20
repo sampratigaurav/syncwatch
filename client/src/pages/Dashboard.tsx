@@ -5,6 +5,7 @@ import { Link2, Lock, Unlock, Eye, EyeOff, ArrowUpRight, Ticket, Loader2 } from 
 import { useRoomStore } from '../store/roomStore';
 import { useShallow } from 'zustand/react/shallow';
 import { SERVER_URL } from '../lib/config';
+import { ROOM_V2_ENABLED, V2_ROOM_PATH } from '../lib/roomV2/credentials';
 import { socket } from '../hooks/useSocket';
 import { EVENTS, LOCAL_PROTOCOL } from '../../../shared/socketEvents';
 import { clsx } from 'clsx';
@@ -314,6 +315,7 @@ export default function Dashboard() {
               <nav className="counter-mode-switch" aria-label="Room actions">
                 <Link to="/dashboard?mode=create" className={cn('cinema-button', mode === 'create' ? 'cinema-button-primary' : 'cinema-button-secondary')} aria-current={mode === 'create' ? 'page' : undefined}>Create a room</Link>
                 <Link to="/dashboard?mode=join" className={cn('cinema-button', mode === 'join' ? 'cinema-button-primary' : 'cinema-button-secondary')} aria-current={mode === 'join' ? 'page' : undefined}>Join with a code</Link>
+                {ROOM_V2_ENABLED && <Link to={V2_ROOM_PATH} className="cinema-button cinema-button-secondary">Experimental engine</Link>}
               </nav>
             )}
           </div>

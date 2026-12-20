@@ -3,7 +3,7 @@
 > Historical SW-09/SW-10 implementation notes. Timing and recovery behavior is superseded by [SW-11](PHASE-1-SYNC.md); the production cutover remains disabled.
 ## Rollout and transport
 
-V1 remains the default and its room manager, keyspace, chat, presence and socket handlers are unchanged. SW-09 uses a separate server engine and explicit `/room-v2` Socket.IO namespace. The server only registers that namespace and `POST /api/v2/rooms` when `SYNCWATCH_ROOM_V2_ENABLED=true` **and** its Redis adapter starts successfully. Do not enable the flag in production yet: SW-10 through SW-12 and the Phase 0 physical-device gate remain.
+V1 remains the default and its room manager, keyspace, chat, presence and socket handlers are unchanged. SW-09 uses a separate server engine and explicit `/room-v2` Socket.IO namespace. The server registers that namespace and `POST /api/v2/rooms` by default when its Redis adapter starts successfully. Set `SYNCWATCH_ROOM_V2_ENABLED=false` to disable the experimental namespace. The physical-device and feature-parity gates remain before replacing regular rooms.
 
 Experimental creation accepts `{nickname, pin?}` and returns a room ID beginning with `v2-`, reserved host participant ID and private resume token. No public room snapshot is returned on creation. The host joins via the normal v2 join event with that token. Viewers join with a valid PIN if configured. Never put the token in the invite URL, logs or public snapshots. The namespace checks browser origins; creation/join have Redis-backed IP limits and per-socket event queues are bounded.
 

@@ -1,7 +1,7 @@
 # SW-11 — Clock, scheduling and coordinated recovery
 
 ## Scope
-Experimental v2 only. The default production v1 playback writer and feature flag are unchanged. SW-12 must wire the v2 transport and room controls, expose the controller's synchronization status and run actual devices before activation. No claim of frame-perfect synchronization or unstalled playback on every network is made.
+Experimental v2 only. The regular-room v1 playback writer is unchanged. SW-12 wires the v2 transport and room controls and exposes the controller's synchronization status. The separate experiment is enabled by default, but physical-device validation remains necessary before promoting v2 to the regular-room default. No claim of frame-perfect synchronization or unstalled playback on every network is made.
 
 ## Clock and scheduled start
 - Client `RoomClock` estimates server epoch from four timestamps, subtracting server processing time from round-trip delay. Client time is monotonic (`performance.now()`); the local wall clock is not used by the managed v2 path. Accept only correlated, scoped, non-replayed pongs. Require three fresh samples, favor up to five low-RTT samples, use median offset and reject uncertainty above 350 ms. Reset on major offset change or a sampler gap after sleep. The uncertainty estimate cannot prove network symmetry; server nodes must maintain closely synchronized epoch clocks.

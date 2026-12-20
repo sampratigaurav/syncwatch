@@ -1,12 +1,12 @@
 # SW-12 — Isolated cutover experiment
 
-Production remains v1. This implementation adds a separate v2 local-file playback room, not a migration of live rooms. Both activation flags are off by default. Do not promote this experiment or publish the Phase 1 release until the roadmap exit and Phase 0 gates are satisfied.
+Production remains v1. This implementation adds a separate v2 local-file playback room, not a migration of live rooms. The separate experimental room is enabled by default on the client and on servers with working Redis. The independent v1 shadow diagnostic remains opt-in. Do not replace regular v1 rooms or publish the Phase 1 release until the roadmap exit and Phase 0 gates are satisfied.
 
 ## Run on a test deployment
 
-- Server: `SYNCWATCH_ROOM_V2_ENABLED=true REDIS_URL=redis://localhost:6379 npm run dev -w server` (requires running Redis).
-- Client: `VITE_SYNCWATCH_ROOM_V2_ENABLED=true VITE_SYNCWATCH_ROOM_V2_SHADOW=true npm run dev -w client`.
-- Open `/experimental/watch` on the test frontend, create a room, copy the invite and join with a second device. For physical devices, use a staging HTTPS frontend configured with its staging server URL and allowed origin; localhost development is only for the developer's machine.
+- Server: `REDIS_URL=redis://localhost:6379 npm run dev -w server` (requires running Redis).
+- Client: `VITE_SYNCWATCH_ROOM_V2_SHADOW=true npm run dev -w client`.
+- Choose **Experimental engine** on the dashboard or open `/experimental/watch` on the test frontend, create a room, copy the invite and join with a second device. For physical devices, use a staging HTTPS frontend configured with its staging server URL and allowed origin; localhost development is only for the developer's machine.
 - Use an owned video fixture on each device. The host selects the room item, guest selects their local copy, both verify matching or explicitly confirm a known same edit, then tap Enable playback. Play together, pause, seek or transfer host.
 - The public snapshot carries identity, file length, filename, duration and room/playback metadata only; no media bytes. The private rotating resume token stays in tab session storage (memory fallback), never the invite URL or public snapshots. Closing the tab can lose credentials. Reconnect does not silently admit a replacement participant.
 - v1 rooms retain their existing chat, voice, subtitle and playback implementations. The v2 experiment is playback-only; chat, voice, subtitles, background/PWA and other feature parity need separate verification before production cutover.
@@ -36,4 +36,4 @@ Automated coverage includes the browser player boundary, clock, test-socket tran
 
 ## Rollback
 
-Disable both activation flags and redeploy the staging client/server. Keep v1 as the existing default; do not reuse a v2 room ID with v1. No production flag changes, release or version bump in SW-12.
+Set `SYNCWATCH_ROOM_V2_ENABLED=false` on the server and `VITE_SYNCWATCH_ROOM_V2_ENABLED=false` on the client, then redeploy both. The optional shadow diagnostic can independently be disabled with `VITE_SYNCWATCH_ROOM_V2_SHADOW=false`. Keep v1 as the regular-room default; do not reuse a v2 room ID with v1.

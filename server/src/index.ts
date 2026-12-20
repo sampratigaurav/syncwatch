@@ -10,6 +10,7 @@ import { roomRouter } from './routes/rooms';
 import { userRouter } from './routes/users';
 import { friendRouter } from './routes/friends';
 import { setupSocketHandlers } from './socket/handlers';
+import { isRoomV2Enabled } from '../../shared/roomV2Config';
 import { RedisRoomV2Store } from './rooms/roomV2Store';
 import { createRoomV2Router, setupRoomV2Handlers } from './socket/roomV2Handlers';
 import { startRoomCleanup } from './rooms/RoomManager';
@@ -211,13 +212,13 @@ let subClient: ReturnType<typeof createClient>;
     logger.info('REDIS_URL not configured. Operating with default in-memory Socket.io adapter.');
   }
 
-  if (process.env.SYNCWATCH_ROOM_V2_ENABLED === 'true') {
+  if (isRoomV2Enabled(process.env.SYNCWATCH_ROOM_V2_ENABLED)) {
     if (redisAdapterReady && pubClient) {
       const store = new RedisRoomV2Store(pubClient);
       app.use('/api/v2/rooms', createRoomV2Router(store));
       setupRoomV2Handlers(io, store, ALLOWED_ORIGINS);
       logger.info('Experimental room v2 enabled with Redis persistence.');
-    } else logger.warn('Room v2 requested but Redis unavailable; v2 remains disabled.');
+    } else logger.warn('Experimental room v2 unavailable: Redis is required.');
   }
   setupSocketHandlers(io);
 

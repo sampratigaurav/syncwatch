@@ -1,6 +1,7 @@
 import { SERVER_URL } from '../config';
+import { isRoomV2Enabled } from '../../../../shared/roomV2Config';
 
-export const ROOM_V2_ENABLED = import.meta.env.VITE_SYNCWATCH_ROOM_V2_ENABLED === 'true';
+export const ROOM_V2_ENABLED = isRoomV2Enabled(import.meta.env.VITE_SYNCWATCH_ROOM_V2_ENABLED);
 export const V2_ROOM_PATH = '/experimental/watch';
 export const validRoomId = (id:string) => /^v2-[A-Za-z0-9_-]{16,100}$/.test(id);
 export const validNickname = (name:string) => name.trim().length>0 && name.length<=50;
