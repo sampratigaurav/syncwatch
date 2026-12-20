@@ -10,6 +10,8 @@ import { roomRouter } from './routes/rooms';
 import { userRouter } from './routes/users';
 import { friendRouter } from './routes/friends';
 import { setupSocketHandlers } from './socket/handlers';
+import { RedisRoomV2Store } from './rooms/roomV2Store';
+import { createRoomV2Router, setupRoomV2Handlers } from './socket/roomV2Handlers';
 import { startRoomCleanup } from './rooms/RoomManager';
 
 const app = express();
@@ -185,10 +187,11 @@ app.get('/health', (req, res) => {
   });
 });
 
-let pubClient: ReturnType<typeof createClient>;
+let pubClient: ReturnType<typeof createClient> | undefined;
 let subClient: ReturnType<typeof createClient>;
 
 (async () => {
+  let redisAdapterReady = false;
   if (process.env.REDIS_URL) {
     try {
       pubClient = createClient({ url: process.env.REDIS_URL });
@@ -199,6 +202,7 @@ let subClient: ReturnType<typeof createClient>;
 
       await Promise.all([pubClient.connect(), subClient.connect()]);
       io.adapter(createAdapter(pubClient, subClient));
+      redisAdapterReady = true;
       logger.info('Connected to Redis and initialized Redis adapter.');
     } catch (err) {
       logger.warn('Failed to connect to Redis. Falling back to default in-memory Socket.io adapter.', err);
@@ -207,6 +211,14 @@ let subClient: ReturnType<typeof createClient>;
     logger.info('REDIS_URL not configured. Operating with default in-memory Socket.io adapter.');
   }
 
+  if (process.env.SYNCWATCH_ROOM_V2_ENABLED === 'true') {
+    if (redisAdapterReady && pubClient) {
+      const store = new RedisRoomV2Store(pubClient);
+      app.use('/api/v2/rooms', createRoomV2Router(store));
+      setupRoomV2Handlers(io, store, ALLOWED_ORIGINS);
+      logger.info('Experimental room v2 enabled with Redis persistence.');
+    } else logger.warn('Room v2 requested but Redis unavailable; v2 remains disabled.');
+  }
   setupSocketHandlers(io);
 
   server.listen(Number(PORT), '0.0.0.0', () => {

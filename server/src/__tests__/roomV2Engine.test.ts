@@ -1,0 +1,232 @@
+import { createClient } from 'redis';
+import { LOCAL_IDENTITY_ALGORITHM, type RoomCommandV2, type RoomCommandActionV2, type RoomJoinV2, type SourceReportV2, type RoomObservationV2 } from '../../../shared/roomProtocol';
+import { isRoomSnapshotV2, isRoomJoinResultV2 } from '../../../shared/roomProtocolValidation';
+import { createRoomRecord, makePinVerifier, joinRoom, applyRoomCommand, applySourceReport, applyObservation, disconnectRoom, authorize, opaqueId, newToken, type RoomRecordV2, type RoomBinding } from '../rooms/roomV2';
+import { RedisRoomV2Store } from '../rooms/roomV2Store';
+
+const now = Date.now();
+const identity = {algorithm: LOCAL_IDENTITY_ALGORITHM, digest: 'a'.repeat(64), byteLength: 123};
+const otherIdentity = {...identity, digest: 'b'.repeat(64)};
+const token = newToken(), guestToken = newToken();
+const req = (roomId: string, extra: Partial<RoomJoinV2> = {}): RoomJoinV2 => ({protocolVersion: 2, roomId, requestId: 'req', nickname: 'Guest', ...extra});
+function binding(r: RoomRecordV2, id: string): RoomBinding {
+  return {roomId: r.snapshot.roomId, roomEpoch: r.snapshot.roomEpoch, participantId: id,
+    connectionGeneration: r.snapshot.participants.find(p => p.participantId === id)!.connectionGeneration, socketId: r.members[id].socketId!};
+}
+function envelope(r: RoomRecordV2, b: RoomBinding) {
+  return {protocolVersion: 2 as const, roomId: b.roomId, roomEpoch: b.roomEpoch, connectionGeneration: b.connectionGeneration, sourceRevision: r.snapshot.sourceRevision};
+}
+function command(r: RoomRecordV2, b: RoomBinding, action: RoomCommandActionV2, commandId = opaqueId()): RoomCommandV2 {
+  return {...envelope(r, b), expectedTimelineSequence: r.snapshot.timeline.sequence, commandId, action};
+}
+function setup(roomId = 'v2-test', pin?: string) {
+  let r = createRoomRecord(roomId, opaqueId(), 'host', 'Host', token, makePinVerifier(pin), now);
+  const joined = joinRoom(r, req(roomId, {resumeToken: token}), 'hostSocket', 'unused', newToken(), now);
+  expect(isRoomJoinResultV2(joined.result)).toBe(true);
+  r = joined.next!;
+  const guest = joinRoom(r, req(roomId, {pin}), 'guestSocket', 'guest', guestToken, now);
+  expect(isRoomJoinResultV2(guest.result)).toBe(true);
+  return guest.next!;
+}
+function select(r: RoomRecordV2) {
+  const b = binding(r, 'host');
+  return applyRoomCommand(r, b, command(r, b, {type: 'select-local-item', title: 'Owned clip', identity, durationSeconds: 100}), now, 'item').next!;
+}
+function report(r: RoomRecordV2, b: RoomBinding, id = identity, seq = 1): SourceReportV2 {
+  return {...envelope(r, b), type: 'local-identity', reportSequence: seq, identity: id, durationSeconds: 100};
+}
+function observe(r: RoomRecordV2, b: RoomBinding, seq = 1): RoomObservationV2 {
+  return {...envelope(r,b), observationSequence: seq, timelineSequence: r.snapshot.timeline.sequence, readyPosition: {status: 'ready', sourceRevision: r.snapshot.sourceRevision, timelineSequence: r.snapshot.timeline.sequence, positionSeconds: r.snapshot.timeline.positionSeconds},
+    playPermission: 'granted', playback: {state:'paused', positionSeconds: r.snapshot.timeline.positionSeconds, observedAtClientMs: 100}};
+}
+test('PIN admission, reserved host, token rotation and stale socket rejection', () => {
+  const r = createRoomRecord('v2-test', 'epoch', 'host', 'Host', token, makePinVerifier('ABCD'), now);
+  expect(joinRoom(r, req('v2-test'), 'x', 'guest', guestToken, now).result).toMatchObject({reason: 'pin-required'});
+  expect(joinRoom(r, req('v2-test', {pin:'0000'}), 'x', 'guest', guestToken, now).result).toMatchObject({reason: 'wrong-pin'});
+  const viewer = joinRoom(r, req('v2-test', {pin:'ABCD'}), 'x', 'guest', guestToken, now).next!;
+  expect(viewer.snapshot.hostParticipantId).toBe('host');
+  const resumed = joinRoom(viewer, req('v2-test', {resumeToken: guestToken}), 'new', 'unused', newToken(), now).next!;
+  expect(resumed.snapshot.participants.find(p => p.participantId === 'guest')?.connectionGeneration).toBe(2);
+  expect(authorize(resumed, binding(viewer,'guest'), {...envelope(viewer,binding(viewer,'guest'))})).toBe('stale-connection');
+  expect(joinRoom(resumed, req('v2-test', {resumeToken: guestToken}), 'x', 'other', newToken(), now).result).toMatchObject({reason: 'invalid-resume-token'});
+  expect(JSON.stringify(resumed)).not.toContain(guestToken);
+  expect(JSON.stringify(resumed.snapshot)).not.toMatch(/tokenVerifier|socketId|pinVerifier/);
+  expect(disconnectRoom(resumed,binding(viewer,'guest'),now).next).toBeUndefined();
+  expect(isRoomSnapshotV2(resumed.snapshot)).toBe(true);
+});
+test('commands are pure, authorize controllers, dedupe even after reconnect and reject conflicting IDs', () => {
+  const r = setup(), host = binding(r,'host'), guest = binding(r,'guest');
+  const c = command(r,host,{type:'select-local-item', title:'Clip', identity, durationSeconds:100}, 'select');
+  const outcome = applyRoomCommand(r, host, c, now, 'item');
+  const next = outcome.next!;
+  expect(r.snapshot.item).toBeNull();
+  expect(isRoomSnapshotV2(next.snapshot)).toBe(true);
+  expect(applyRoomCommand(next,host,c,now,'another').result).toEqual(outcome.result);
+  expect(applyRoomCommand(next,host,{...c,action:{type:'clear-item'}},now,'x').result).toMatchObject({reason:'command-id-conflict'});
+  expect(applyRoomCommand(next,guest,command(next,guest,{type:'pause'}),now,'x').result).toMatchObject({reason:'forbidden'});
+  expect(applyRoomCommand(next,host,command(next,host,{type:'seek',positionSeconds:101}),now,'x').result).toMatchObject({reason:'invalid-command'});
+  expect(applyRoomCommand(next,host,{...command(next,host,{type:'pause'}),expectedTimelineSequence:0},now,'x').result).toMatchObject({reason:'stale-timeline'});
+  const rejoined = joinRoom(next,req(next.snapshot.roomId,{resumeToken: guestToken}),'newguest','unused',newToken(),now).next!;
+  expect(rejoined.snapshot.sourceRevision).toBe(1);
+  const denied = command(next,guest,{type:'pause'},'denied');
+  const withReceipt = applyRoomCommand(next,guest,denied,now,'x').next!;
+  const recovered = joinRoom(withReceipt,req(next.snapshot.roomId,{resumeToken: guestToken}),'newguest','unused',newToken(),now).next!;
+  expect(applyRoomCommand(recovered,binding(recovered,'guest'),{...denied,connectionGeneration:2},now,'x').result).toMatchObject({reason:'forbidden'});
+});
+test('matching does not imply readiness; confirmation, watermarks, play gate and disconnect hold', () => {
+  let r = select(setup()); const host = binding(r,'host'), guest = binding(r,'guest');
+  r = applySourceReport(r,host,report(r,host)).next!;
+  r = applySourceReport(r,guest,report(r,guest,otherIdentity)).next!;
+  expect(r.snapshot.participants[1].sourceMatch.status).toBe('uncertain');
+  expect(applyObservation(r,guest,observe(r,guest),now).next).toBeUndefined();
+  expect(applySourceReport(r,guest,report(r,guest)).next).toBeUndefined();
+  const confirm: SourceReportV2 = {...envelope(r,guest), type:'confirm-same-edit', identity:otherIdentity, confirmedHostIdentity:identity, durationSeconds:100, reportSequence:2};
+  r = applySourceReport(r,guest,confirm).next!;
+  expect(r.snapshot.participants[1].sourceMatch.status).toBe('confirmed');
+  expect(applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').result).toMatchObject({reason:'not-ready'});
+  const beforeSequence = r.snapshot.timeline.sequence;
+  r = applyObservation(r,host,observe(r,host),now).next!;
+  r = applyObservation(r,guest,observe(r,guest),now).next!;
+  expect(r.snapshot.timeline.sequence).toBe(beforeSequence);
+  expect(applyObservation(r,guest,observe(r,guest),now).next).toBeUndefined();
+  r = applyRoomCommand(r,host,command(r,host,{type:'play'}),now,'x').next!;
+  expect(r.snapshot.timeline.state).toBe('playing');
+  expect(r.snapshot.participants.every(p=>p.readyPosition.status==='not-ready')).toBe(true);
+  r = disconnectRoom(r,guest,now+2000).next!;
+  expect(r.snapshot.timeline).toMatchObject({state:'holding',positionSeconds:2,hold:{reason:'connection-lost'}});
+  expect(r.snapshot.hostParticipantId).toBe('host');
+  expect(isRoomSnapshotV2(r.snapshot)).toBe(true);
+});
+test('source replacement resets selected evidence and obsolete reports cannot mutate', () => {
+  let r = select(setup()); const host = binding(r,'host');
+  const old = report(r,host);
+  r = applySourceReport(r,host,old).next!;
+  r = applyRoomCommand(r,host,command(r,host,{type:'clear-item'}),now,'x').next!;
+  expect(r.snapshot.item).toBeNull();
+  expect(r.snapshot.sourceRevision).toBe(2);
+  expect(applySourceReport(r,host,old).next).toBeUndefined();
+  expect(isRoomSnapshotV2(r.snapshot)).toBe(true);
+});
+
+const redisTest = process.env.TEST_REDIS_URL ? test : test.skip;
+redisTest('real Redis CAS across clients preserves concurrent writes, receipts, TTL and restart state', async () => {
+  const one = createClient({url:process.env.TEST_REDIS_URL}), two = one.duplicate();
+  one.on('error', () => {}); two.on('error', () => {});
+  await Promise.all([one.connect(),two.connect()]);
+  const prefix = 'sw09-test:' + opaqueId() + ':', roomId = 'v2-' + opaqueId();
+  const storeA = new RedisRoomV2Store(one,prefix), storeB = new RedisRoomV2Store(two,prefix);
+  try {
+    const r = select(setup(roomId)), host = binding(r,'host'), guest = binding(r,'guest');
+    expect(await storeA.create(r)).toBe(true);
+    expect(await storeA.create(r)).toBe(false);
+    const play = command(r,host,{type:'seek',positionSeconds:12},'seek');
+    const results = await Promise.all([
+      storeA.mutate(roomId, rec=>applyRoomCommand(rec,host,play,Date.now(),'x')),
+      storeB.mutate(roomId, rec=>applyRoomCommand(rec,host,play,Date.now(),'x')),
+      storeB.mutate(roomId, rec=>applySourceReport(rec,guest,report(rec,guest))),
+    ]);
+    expect(results[0]?.result).toEqual(results[1]?.result);
+    const restart = new RedisRoomV2Store(two,prefix);
+    const recovered = (await restart.read(roomId))!;
+    expect(recovered.snapshot.timeline.positionSeconds).toBe(12);
+    expect(recovered.snapshot.timeline.sequence).toBe(r.snapshot.timeline.sequence+1);
+    expect(recovered.snapshot.snapshotRevision).toBe(r.snapshot.snapshotRevision+2);
+    expect(recovered.snapshot.participants[1].sourceMatch.status).toBe('exact');
+    expect(isRoomSnapshotV2(recovered.snapshot)).toBe(true);
+    expect(await one.ttl(prefix+'room:'+roomId)).toBeGreaterThan(0);
+  } finally {
+    await one.del(prefix+'room:'+roomId);
+    await Promise.all([one.quit(),two.quit()]);
+  }
+}, 20000);
+
+test('selected controllers and stale source/connection commands are enforced', () => {
+  let r = select(setup());
+  const host = binding(r,'host'), guest = binding(r,'guest');
+  r = applyRoomCommand(r,host,command(r,host,{type:'set-control-policy',policy:'selected',controllerIds:['guest']}),now,'x').next!;
+  expect(applyRoomCommand(r,guest,command(r,guest,{type:'seek',positionSeconds:5}),now,'x').result).toMatchObject({status:'accepted'});
+  expect(applyRoomCommand(r,guest,command(r,guest,{type:'set-control-policy',policy:'everyone',controllerIds:[]}),now,'x').result).toMatchObject({reason:'forbidden'});
+  expect(applyRoomCommand(r,host,{...command(r,host,{type:'pause'}),sourceRevision:0},now,'x').result).toMatchObject({reason:'stale-source'});
+  expect(applyRoomCommand(r,host,{...command(r,host,{type:'pause'}),roomEpoch:'old'},now,'x').result).toMatchObject({reason:'stale-room',snapshotRevision:null});
+  expect(applyRoomCommand(r,host,{...command(r,host,{type:'pause'}),connectionGeneration:1},now,'x').result).toMatchObject({reason:'stale-connection'});
+});
+
+test('accepted command retries across host reattachment do not advance the timeline', () => {
+  const r = createRoomRecord('v2-retry','epoch','host','Host',token,null,now);
+  const rotated = newToken();
+  const joined = joinRoom(r,req(r.snapshot.roomId,{resumeToken:token}),'host1','unused',rotated,now).next!;
+  const actor = binding(joined,'host');
+  const c = command(joined,actor,{type:'select-local-item',title:'Clip',durationSeconds:100,identity},'same');
+  const applied = applyRoomCommand(joined,actor,c,now,'item');
+  const rejoined = joinRoom(applied.next!,req(r.snapshot.roomId,{resumeToken:rotated}),'host2','unused',newToken(),now).next!;
+  const replay = applyRoomCommand(rejoined,binding(rejoined,'host'),{...c,connectionGeneration:3},now,'another');
+  expect(replay.result).toEqual(applied.result);
+  expect(replay.next).toBeUndefined();
+  expect(rejoined.snapshot.timeline.sequence).toBe(1);
+});
+
+redisTest('v2 namespace isolates unauthorized clients and routes private join results, ACKs and snapshots', async () => {
+  const { createServer } = await import('node:http');
+  const { Server } = await import('socket.io');
+  const { io: connect } = await import('socket.io-client');
+  const { setupRoomV2Handlers } = await import('../socket/roomV2Handlers');
+  const { ROOM_V2_EVENTS: E } = await import('../../../shared/socketEvents');
+  const redis = createClient({url: process.env.TEST_REDIS_URL});
+  redis.on('error',()=>{});
+  await redis.connect();
+  const prefix = 'sw09-socket:' + opaqueId() + ':', roomId = 'v2-' + opaqueId();
+  const store = new RedisRoomV2Store(redis,prefix);
+  const http = createServer(), io = new Server(http);
+  setupRoomV2Handlers(io,store,new Set(['http://localhost']));
+  const sockets: ReturnType<typeof connect>[] = [];
+  const once = <T>(socket: ReturnType<typeof connect>, event: string): Promise<T> =>
+    new Promise((resolve,reject)=>{
+      const timer = setTimeout(()=>{socket.off(event,listener);reject(new Error('Timeout: '+event));},3000);
+      const listener = (value:T)=>{clearTimeout(timer);resolve(value);};
+      socket.once(event,listener);
+    });
+  try {
+    await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+    const address = http.address() as import('node:net').AddressInfo;
+    const url = 'http://127.0.0.1:'+address.port;
+    const open = async (namespace:string) => {
+      const socket = connect(url+namespace,{autoConnect:false,forceNew:true,transports:['websocket'],extraHeaders:{origin:'http://localhost'}});
+      sockets.push(socket);
+      const connected = once(socket,'connect'); socket.connect(); await connected; return socket;
+    };
+    await store.create(createRoomRecord(roomId,'epoch','host','Host',token,makePinVerifier('1234'),Date.now()));
+    const [host,guest,stranger,legacy] = await Promise.all([open('/room-v2'),open('/room-v2'),open('/room-v2'),open('/')]);
+    let leaks = 0;
+    stranger.on(E.SNAPSHOT,()=>leaks++); stranger.on(E.JOIN_RESULT,()=>leaks++);
+    legacy.on(E.SNAPSHOT,()=>leaks++);
+    const hostJoin = once<import('../../../shared/roomProtocol').RoomJoinResultV2>(host,E.JOIN_RESULT);
+    host.emit(E.JOIN,req(roomId,{resumeToken:token}));
+    const admitted = await hostJoin;
+    expect(admitted.status).toBe('admitted');
+    if (admitted.status !== 'admitted') throw new Error('Host not admitted');
+    const guestJoin = once<import('../../../shared/roomProtocol').RoomJoinResultV2>(guest,E.JOIN_RESULT);
+    guest.emit(E.JOIN,req(roomId,{pin:'1234'}));
+    const joined = await guestJoin;
+    expect(joined.status).toBe('admitted');
+    const current = (await store.read(roomId))!, actor = binding(current,'host');
+    const c = command(current,actor,{type:'select-local-item',title:'Clip',durationSeconds:100,identity},'socket-select');
+    const denied = once<import('../../../shared/roomProtocol').RoomCommandAckV2>(stranger,E.COMMAND_ACK);
+    stranger.emit(E.COMMAND,c);
+    expect((await denied).result).toMatchObject({reason:'not-admitted'});
+    const ack = once<import('../../../shared/roomProtocol').RoomCommandAckV2>(host,E.COMMAND_ACK);
+    const snapshot = new Promise<import('../../../shared/roomProtocol').RoomSnapshotV2>((resolve,reject)=>{
+      const listener = (value: import('../../../shared/roomProtocol').RoomSnapshotV2) => { if (value.sourceRevision === 1) { clearTimeout(timer); guest.off(E.SNAPSHOT,listener); resolve(value); } };
+      const timer = setTimeout(()=>{guest.off(E.SNAPSHOT,listener);reject(new Error('Snapshot timeout'));},3000);
+      guest.on(E.SNAPSHOT,listener);
+    });
+    host.emit(E.COMMAND,c);
+    expect((await ack).result).toMatchObject({status:'accepted'});
+    expect((await snapshot).item?.title).toBe('Clip');
+    expect(leaks).toBe(0);
+  } finally {
+    sockets.forEach(s=>s.disconnect());
+    await new Promise<void>(resolve=>io.close(()=>resolve()));
+    await redis.del(prefix+'room:'+roomId);
+    await redis.quit();
+  }
+},20000);

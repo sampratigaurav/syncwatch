@@ -132,7 +132,7 @@ export function isRoomCommandAckV2(v: unknown): v is RoomCommandAckV2 {
   if (!object(v) || !keys(v, [...scopeKeys, 'commandId', 'result']) || !scope(v) || !id(v.commandId) || !object(v.result)) return false;
   const r = v.result;
   if (r.status === 'accepted') return keys(r, ['status', 'snapshotRevision', 'sourceRevision', 'timelineSequence']) && integer(r.snapshotRevision) && integer(r.sourceRevision) && integer(r.timelineSequence) && r.snapshotRevision >= r.sourceRevision && r.snapshotRevision >= r.timelineSequence;
-  return r.status === 'rejected' && keys(r, ['status', 'reason', 'snapshotRevision']) && oneOf(r.reason, ['invalid-command', 'not-admitted', 'forbidden', 'stale-connection', 'stale-room', 'stale-source', 'stale-timeline', 'not-ready', 'unsupported-source', 'command-id-conflict']) && (r.snapshotRevision === null || integer(r.snapshotRevision));
+  return r.status === 'rejected' && keys(r, ['status', 'reason', 'snapshotRevision']) && oneOf(r.reason, ['invalid-command', 'not-admitted', 'forbidden', 'stale-connection', 'stale-room', 'stale-source', 'stale-timeline', 'not-ready', 'unsupported-source', 'command-id-conflict', 'command-limit']) && (r.snapshotRevision === null || integer(r.snapshotRevision));
 }
 export function isRoomJoinResultV2(v: unknown): v is RoomJoinResultV2 {
   if (!object(v) || v.protocolVersion !== ROOM_PROTOCOL_V2 || !id(v.requestId)) return false;
