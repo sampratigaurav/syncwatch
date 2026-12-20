@@ -95,7 +95,7 @@ export const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
     
     // Sync external ref
     const setRefs = useCallback(
-      (element: HTMLVideoElement) => {
+      (element: HTMLVideoElement | null) => {
         internalVideoRef.current = element;
         if (typeof externalRef === 'function') {
           externalRef(element);

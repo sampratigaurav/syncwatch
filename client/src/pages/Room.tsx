@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SEO } from '../components/layout/SEO';
 import { useRoomStore } from '../store/roomStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useSocket, socket } from '../hooks/useSocket';
+import { HtmlVideoAdapter } from '../lib/player/HtmlVideoAdapter';
+import { RoomPlaybackController } from '../lib/player/RoomPlaybackController';
 import { useVideoSync } from '../hooks/useVideoSync';
 import { useDriftCorrection } from '../hooks/useDriftCorrection';
 import { useBingeWatcher } from '../hooks/useBingeWatcher';
@@ -56,6 +58,14 @@ export default function Room() {
   useSocket(navigate); 
   
   const videoRef = useRef<HTMLVideoElement>(null);
+  // SW-10: one room-owned boundary, with legacy sync still the sole writer.
+  // Ref replacement only disposes the adapter; voice/chat stay mounted.
+  const [playbackController] = useState(() => new RoomPlaybackController());
+  const attachVideo = useCallback((element: HTMLVideoElement | null) => {
+    if (videoRef.current === element) return;
+    videoRef.current = element;
+    playbackController.attach(element ? new HtmlVideoAdapter(element, 'observe-only') : null);
+  }, [playbackController]);
   const wasPlayingBeforeBuffer = useRef<boolean>(false);
   
   const { handlePlay, handlePause, handleSeeked, handleWaiting, handleCanPlay, handlePlaying } = useVideoSync(videoRef);
@@ -221,7 +231,7 @@ export default function Room() {
           {(localFileUrl && fileVerifyStatus === 'verified') ? (
             <div className="w-full h-auto tablet:h-full relative flex flex-col">
               <VideoPlayer
-                ref={videoRef}
+                ref={attachVideo}
                 src={localFileUrl || ''}
                 onPlay={handlePlay}
                 onPause={handlePause}
